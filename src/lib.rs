@@ -116,6 +116,12 @@ impl Hooks for Emi {
         host.panel_items(ID, state.shown.clone());
     }
 
+    /// Ask the server to send this player every recipe type, so modded machines' recipes can be shown too
+    /// (a client otherwise sees only vanilla's and the content mods' recipes).
+    fn datapack_sync(&self, host: &mut dyn mod_api::ServerHost, event: &mut mod_api::DatapackSyncEvent<'_>) {
+        *event.recipe_types = host.recipe_types().to_vec();
+    }
+
     fn panel_event(&self, host: &mut dyn ClientHost, event: &mut mod_api::PanelEventEvent) {
         if event.mod_id != ID {
             return;

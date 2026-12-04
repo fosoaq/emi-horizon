@@ -128,8 +128,48 @@ fn view(host: &dyn ClientHost, recipe: &Recipe) -> Option<RecipeView> {
             }
             Some(view)
         }
-        _ => None,
+        _ => generic_view(host, recipe),
     }
+}
+
+/// The ingredient or result JSON of a recipe type this mod does not know, found under the usual names. A macro,
+/// not a function: the JSON type belongs to the SDK's own `serde_json`, which this crate cannot name.
+macro_rules! json_list {
+    ($json:expr, $names:expr) => {{
+        let mut found: Vec<String> = Vec::new();
+        for name in $names {
+            if let Some(value) = $json.get(*name) {
+                match value.as_array() {
+                    Some(list) => found.extend(list.iter().map(|v| v.to_string())),
+                    None => found.push(value.to_string()),
+                }
+            }
+        }
+        found
+    }};
+}
+
+/// A modded type's recipe laid out from its JSON: ingredients in a grid, results after the arrow.
+fn generic_view(host: &dyn ClientHost, recipe: &Recipe) -> Option<RecipeView> {
+    let slots: Vec<Vec<Stack>> = json_list!(recipe.json, ["ingredients", "ingredient", "inputs", "input", "item_input"].iter())
+        .iter()
+        .filter_map(|json| host.recipe_ingredient(json).ok().flatten())
+        .map(|ingredient| stacks(host, &ingredient))
+        .filter(|slot| !slot.is_empty())
+        .take(9)
+        .collect();
+    let results: Vec<RecipeResult> = json_list!(recipe.json, ["result", "results", "output", "outputs"].iter())
+        .iter()
+        .filter_map(|json| host.recipe_result(json).ok().flatten())
+        .take(4)
+        .map(|stack| RecipeResult::new(vec![plain(&stack)]))
+        .collect();
+    if slots.is_empty() || results.is_empty() {
+        return None;
+    }
+    let mut view = RecipeView::new(RecipeLayout::Grid, slots.clone(), results);
+    (view.width, view.height) = (3.min(slots.len() as u32), (slots.len() as u32).div_ceil(3));
+    Some(view)
 }
 
 /// Whether the view makes (`uses_it` false) or takes (true) `item`.
@@ -153,7 +193,14 @@ pub fn open(page: &mut Option<Page>, ids: &HashMap<ItemKey, String>, host: &mut 
                 found.push(recipe.id.clone());
             }
         }
-        if let (false, Some(icon)) = (views.is_empty(), stack(host, station(kind))) {
+        let icon = match station(kind) {
+            "minecraft:barrier" => host
+                .recipe_book_category(kind)
+                .and_then(|category| stack(host, &category.icon))
+                .or_else(|| views.first().and_then(|view| view.results.first()).and_then(|r| r.stacks.first().cloned())),
+            known => stack(host, known),
+        };
+        if let (false, Some(icon)) = (views.is_empty(), icon) {
             // Smithing's two recipe types share one table: join them into one tab.
             match tabs.iter_mut().find(|tab| tab.icon == icon) {
                 Some(tab) => {
@@ -205,8 +252,18 @@ fn is_base(id: &str) -> bool {
 
 /// Adds the raw materials of `need` of `item` to `raw`: the first crafting recipe that does not loop back
 /// through `path`, recursively; an item with no such recipe is raw.
-fn expand(index: &HashMap<ItemKey, Vec<RecipeView>>, ids: &HashMap<ItemKey, String>, item: ItemKey, need: u32, path: &mut Vec<ItemKey>, raw: &mut Vec<(ItemKey, u32)>) {
-    let recipe = if path.len() < 8 && !is_base(ids.get(&item).map_or("", String::as_str)) {
+fn expand(
+    index: &HashMap<ItemKey, Vec<RecipeView>>,
+    ids: &HashMap<ItemKey, String>,
+    item: ItemKey,
+    need: u32,
+    path: &mut Vec<ItemKey>,
+    raw: &mut Vec<(ItemKey, u32)>,
+    budget: &mut u32,
+) {
+    // A work limit: a recipe web with wide recipes at every level would otherwise branch without end.
+    *budget = budget.saturating_sub(1);
+    let recipe = if path.len() < 8 && *budget > 0 && !is_base(ids.get(&item).map_or("", String::as_str)) {
         index.get(&item).and_then(|list| {
             list.iter().find(|view| !view.slots.iter().flatten().any(|s| path.contains(&s.item) || s.item == item))
         })
@@ -215,7 +272,7 @@ fn expand(index: &HashMap<ItemKey, Vec<RecipeView>>, ids: &HashMap<ItemKey, Stri
     };
     let Some(view) = recipe else {
         match raw.iter_mut().find(|(key, _)| *key == item) {
-            Some((_, count)) => *count += need,
+            Some((_, count)) => *count = count.saturating_add(need),
             None => raw.push((item, need)),
         }
         return;
@@ -223,8 +280,8 @@ fn expand(index: &HashMap<ItemKey, Vec<RecipeView>>, ids: &HashMap<ItemKey, Stri
     let made = view.results.first().and_then(|r| r.stacks.first()).map_or(1, |s| s.count.max(1));
     let crafts = need.div_ceil(made);
     path.push(item);
-    for slot in view.slots.iter().filter(|slot| !slot.is_empty()) {
-        expand(index, ids, slot[0].item, crafts, path, raw);
+    for slot in view.slots.iter().filter(|slot| !slot.is_empty()).take(9) {
+        expand(index, ids, slot[0].item, crafts, path, raw, budget);
     }
     path.pop();
 }
@@ -234,7 +291,7 @@ fn materials(host: &dyn ClientHost, ids: &HashMap<ItemKey, String>, picked: &Sta
     let index = crafting_index(host);
     index.get(&picked.item)?;
     let mut raw = Vec::new();
-    expand(&index, ids, picked.item, 1, &mut Vec::new(), &mut raw);
+    expand(&index, ids, picked.item, 1, &mut Vec::new(), &mut raw, &mut 2000);
     raw.sort_by(|a, b| b.1.cmp(&a.1));
     raw.truncate(27);
     if raw.is_empty() {
