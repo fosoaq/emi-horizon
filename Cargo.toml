@@ -1,0 +1,10 @@
+[package]
+name = "emi"
+version = "0.0.1"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "EMI, an item and recipe viewer, ported to Horizon."
+
+[dependencies]
+horizon-mod-api = { path = ".horizon/sdk/api/crates/horizon-mod-api" }
