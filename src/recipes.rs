@@ -3,14 +3,21 @@
 use std::collections::HashMap;
 
 use mod_api::prelude::*;
-use mod_api::{ClientHost, Identifier, Ingredient, ItemKey, Recipe, RecipeLayout, RecipeResult, RecipeView, Stack};
+use mod_api::{ClientHost, Identifier, Ingredient, ItemKey, ItemStack, Recipe, RecipeLayout, RecipeResult, RecipeRule, RecipeView, Stack};
 
 use crate::ID;
+
+/// One tab: the station's icon, the views and the recipe id of each view.
+pub struct Tab {
+    icon: Stack,
+    views: Vec<RecipeView>,
+    ids: Vec<String>,
+}
 
 /// The recipe page the panel shows: a title, one tab per station and the views of every tab.
 pub struct Page {
     title: String,
-    tabs: Vec<(Stack, Vec<RecipeView>)>,
+    tabs: Vec<Tab>,
     tab: u32,
 }
 
@@ -33,12 +40,53 @@ fn station(kind: &str) -> &'static str {
         "blasting" => "minecraft:blast_furnace",
         "smoking" => "minecraft:smoker",
         "campfire_cooking" => "minecraft:campfire",
+        "stonecutting" => "minecraft:stonecutter",
+        "smithing" => "minecraft:smithing_table",
         _ => "minecraft:barrier",
     }
 }
 
+fn plain(stack: &ItemStack) -> Stack {
+    Stack { item: stack.item(), count: stack.count(), components: String::new() }
+}
+
+/// The view of a stonecutting or smithing recipe, which keep their parts in `rule`, not in the lists.
+fn rule_view(host: &dyn ClientHost, rule: &RecipeRule) -> Option<RecipeView> {
+    match rule {
+        RecipeRule::Stonecutting { input, result } => {
+            Some(RecipeView::new(RecipeLayout::Single, vec![stacks(host, input)], vec![RecipeResult::new(vec![plain(result)])]))
+        }
+        RecipeRule::SmithingTransform { template, base, addition, result } => {
+            let optional = |slot: &Option<Ingredient>| slot.as_ref().map(|i| stacks(host, i)).unwrap_or_default();
+            let made = match &result.item {
+                Some(id) => stack(host, id).into_iter().map(|mut s| { s.count = result.count.max(1); s }).collect(),
+                None => stacks(host, base),
+            };
+            Some(RecipeView::new(
+                RecipeLayout::Smithing,
+                vec![optional(template), stacks(host, base), optional(addition)],
+                vec![RecipeResult::new(made)],
+            ))
+        }
+        RecipeRule::SmithingTrim { template, base, addition, .. } => {
+            let base = stacks(host, base);
+            let mut view = RecipeView::new(
+                RecipeLayout::Smithing,
+                vec![stacks(host, template), base.clone(), stacks(host, addition)],
+                vec![RecipeResult::new(base)],
+            );
+            view.note = "trim".into();
+            Some(view)
+        }
+        _ => None,
+    }
+}
+
 fn view(host: &dyn ClientHost, recipe: &Recipe) -> Option<RecipeView> {
-    let result = RecipeResult::new(recipe.results.iter().filter_map(|r| Some(Stack { item: r.item(), count: r.count(), components: String::new() })).collect());
+    if let Some(rule) = &recipe.rule {
+        return rule_view(host, rule);
+    }
+    let result = RecipeResult::new(recipe.results.iter().map(plain).collect());
     if result.stacks.is_empty() {
         return None;
     }
@@ -61,12 +109,14 @@ fn view(host: &dyn ClientHost, recipe: &Recipe) -> Option<RecipeView> {
                 }
                 let mut view = RecipeView::new(RecipeLayout::Grid, slots, vec![result]);
                 (view.width, view.height) = (width, pattern.len() as u32);
+                view.action = Some(true);
                 Some(view)
             } else {
                 let slots: Vec<Vec<Stack>> = recipe.ingredients.iter().map(|i| stacks(host, i)).collect();
                 let side = if slots.len() > 4 { 3 } else { 2 };
                 let mut view = RecipeView::new(RecipeLayout::Grid, slots, vec![result]);
                 (view.width, view.height) = (side, side);
+                view.action = Some(true);
                 Some(view)
             }
         }
@@ -82,30 +132,36 @@ fn view(host: &dyn ClientHost, recipe: &Recipe) -> Option<RecipeView> {
     }
 }
 
-fn makes(recipe: &Recipe, item: ItemKey) -> bool {
-    recipe.results.iter().any(|r| r.item() == item)
-}
-
-fn uses(host: &dyn ClientHost, recipe: &Recipe, id: &str) -> bool {
-    recipe.ingredients.iter().any(|i| i.items.contains(id) || i.order.iter().any(|o| o == id))
-        || recipe.json.to_string().contains(&format!("\"{id}\"")) && {
-            let _ = host;
-            true
-        }
+/// Whether the view makes (`uses_it` false) or takes (true) `item`.
+fn involves(view: &RecipeView, item: ItemKey, uses_it: bool) -> bool {
+    if uses_it {
+        view.slots.iter().flatten().any(|s| s.item == item)
+    } else {
+        view.results.iter().flat_map(|r| &r.stacks).any(|s| s.item == item)
+    }
 }
 
 pub fn open(page: &mut Option<Page>, ids: &HashMap<ItemKey, String>, host: &mut dyn ClientHost, picked: &Stack, uses_it: bool) {
     let Some(id) = ids.get(&picked.item).cloned() else { return };
-    let mut tabs: Vec<(Stack, Vec<RecipeView>)> = Vec::new();
+    let mut tabs: Vec<Tab> = Vec::new();
     for kind in host.recipe_types().iter() {
         let recipes = host.recipes_of_type(kind);
-        let views: Vec<RecipeView> = recipes
-            .iter()
-            .filter(|recipe| if uses_it { uses(host, recipe, &id) } else { makes(recipe, picked.item) })
-            .filter_map(|recipe| view(host, recipe))
-            .collect();
+        let (mut views, mut found) = (Vec::new(), Vec::new());
+        for recipe in recipes.iter() {
+            if let Some(view) = view(host, recipe).filter(|view| involves(view, picked.item, uses_it)) {
+                views.push(view);
+                found.push(recipe.id.clone());
+            }
+        }
         if let (false, Some(icon)) = (views.is_empty(), stack(host, station(kind))) {
-            tabs.push((icon, views));
+            // Smithing's two recipe types share one table: join them into one tab.
+            match tabs.iter_mut().find(|tab| tab.icon == icon) {
+                Some(tab) => {
+                    tab.views.extend(views);
+                    tab.ids.extend(found);
+                }
+                None => tabs.push(Tab { icon, views, ids: found }),
+            }
         }
     }
     let name = crate::name_of(host, &id);
@@ -119,9 +175,9 @@ pub fn open(page: &mut Option<Page>, ids: &HashMap<ItemKey, String>, host: &mut 
     *page = Some(Page { title, tabs, tab: 0 });
 }
 
-fn show(host: &mut dyn ClientHost, title: &str, tabs: &[(Stack, Vec<RecipeView>)], tab: u32) {
-    let icons = tabs.iter().map(|(icon, _)| icon.clone()).collect();
-    let views = tabs.get(tab as usize).map(|(_, views)| views.clone()).unwrap_or_default();
+fn show(host: &mut dyn ClientHost, title: &str, tabs: &[Tab], tab: u32) {
+    let icons = tabs.iter().map(|tab| tab.icon.clone()).collect();
+    let views = tabs.get(tab as usize).map(|tab| tab.views.clone()).unwrap_or_default();
     host.panel_recipes(ID, title, icons, tab, views);
 }
 
@@ -129,5 +185,13 @@ pub fn tab(page: &mut Option<Page>, host: &mut dyn ClientHost, tab: u32) {
     if let Some(page) = page {
         page.tab = tab;
         show(host, &page.title, &page.tabs, tab);
+    }
+}
+
+/// The "+" of the recipe at `index` on the open tab: fill the open crafting grid with its ingredients.
+pub fn transfer(page: &Option<Page>, host: &mut dyn ClientHost, index: u32) {
+    let id = page.as_ref().and_then(|page| page.tabs.get(page.tab as usize)).and_then(|tab| tab.ids.get(index as usize));
+    if let Some(id) = id {
+        host.transfer_recipe_id(id, false);
     }
 }

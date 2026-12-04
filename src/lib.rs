@@ -108,6 +108,7 @@ impl Hooks for Emi {
                 recipes::open(&mut state.page, &state.ids, host, &stack, right)
             }
             PanelEvent::Tab(tab) => recipes::tab(&mut state.page, host, tab),
+            PanelEvent::Action(index) => recipes::transfer(&state.page, host, index),
             PanelEvent::Back => {
                 state.page = None;
                 host.panel_recipes(ID, "", Vec::new(), 0, Vec::new());
