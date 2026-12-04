@@ -164,6 +164,9 @@ pub fn open(page: &mut Option<Page>, ids: &HashMap<ItemKey, String>, host: &mut 
             }
         }
     }
+    if !uses_it && let (Some(view), Some(icon)) = (materials(host, ids, picked), stack(host, "minecraft:book")) {
+        tabs.insert(0, Tab { icon, views: vec![view], ids: vec![String::new()] });
+    }
     let name = crate::name_of(host, &id);
     let title = format!("{}: {}", if uses_it { "Uses" } else { "Recipes" }, if name.is_empty() { id } else { name });
     if tabs.is_empty() {
@@ -173,6 +176,75 @@ pub fn open(page: &mut Option<Page>, ids: &HashMap<ItemKey, String>, host: &mut 
     }
     show(host, &title, &tabs, 0);
     *page = Some(Page { title, tabs, tab: 0 });
+}
+
+/// Crafting recipes by what they make, for the materials tab.
+fn crafting_index(host: &dyn ClientHost) -> HashMap<ItemKey, Vec<RecipeView>> {
+    let mut index: HashMap<ItemKey, Vec<RecipeView>> = HashMap::new();
+    for recipe in host.recipes_of_type("minecraft:crafting").iter() {
+        let Some(view) = view(host, recipe) else { continue };
+        if let Some(made) = view.results.first().and_then(|r| r.stacks.first()) {
+            index.entry(made.item).or_default().push(view);
+        }
+    }
+    index
+}
+
+/// Items the materials page stops at: crafting runs both ways between a block, its ingots and its nuggets, so
+/// without a stop the page would break ingots into nuggets. Heuristic by name, as vanilla's storage chains go.
+fn is_base(id: &str) -> bool {
+    id.ends_with("_ingot")
+        || id.ends_with("_nugget")
+        || matches!(
+            id,
+            "minecraft:diamond" | "minecraft:emerald" | "minecraft:lapis_lazuli" | "minecraft:redstone" | "minecraft:coal"
+                | "minecraft:amethyst_shard" | "minecraft:quartz" | "minecraft:glowstone_dust" | "minecraft:slime_ball"
+                | "minecraft:wheat" | "minecraft:string" | "minecraft:honey_bottle" | "minecraft:resin_clump"
+        )
+}
+
+/// Adds the raw materials of `need` of `item` to `raw`: the first crafting recipe that does not loop back
+/// through `path`, recursively; an item with no such recipe is raw.
+fn expand(index: &HashMap<ItemKey, Vec<RecipeView>>, ids: &HashMap<ItemKey, String>, item: ItemKey, need: u32, path: &mut Vec<ItemKey>, raw: &mut Vec<(ItemKey, u32)>) {
+    let recipe = if path.len() < 8 && !is_base(ids.get(&item).map_or("", String::as_str)) {
+        index.get(&item).and_then(|list| {
+            list.iter().find(|view| !view.slots.iter().flatten().any(|s| path.contains(&s.item) || s.item == item))
+        })
+    } else {
+        None
+    };
+    let Some(view) = recipe else {
+        match raw.iter_mut().find(|(key, _)| *key == item) {
+            Some((_, count)) => *count += need,
+            None => raw.push((item, need)),
+        }
+        return;
+    };
+    let made = view.results.first().and_then(|r| r.stacks.first()).map_or(1, |s| s.count.max(1));
+    let crafts = need.div_ceil(made);
+    path.push(item);
+    for slot in view.slots.iter().filter(|slot| !slot.is_empty()) {
+        expand(index, ids, slot[0].item, crafts, path, raw);
+    }
+    path.pop();
+}
+
+/// The "materials" page of `picked`: its raw materials as one recipe of slots with counts, if it is craftable.
+fn materials(host: &dyn ClientHost, ids: &HashMap<ItemKey, String>, picked: &Stack) -> Option<RecipeView> {
+    let index = crafting_index(host);
+    index.get(&picked.item)?;
+    let mut raw = Vec::new();
+    expand(&index, ids, picked.item, 1, &mut Vec::new(), &mut raw);
+    raw.sort_by(|a, b| b.1.cmp(&a.1));
+    raw.truncate(27);
+    if raw.is_empty() {
+        return None;
+    }
+    let slots: Vec<Vec<Stack>> = raw.iter().map(|(item, count)| vec![Stack { item: *item, count: *count, components: String::new() }]).collect();
+    let mut view = RecipeView::new(RecipeLayout::Grid, slots, vec![RecipeResult::new(vec![Stack { item: picked.item, count: 1, components: String::new() }])]);
+    (view.width, view.height) = (3, (raw.len() as u32).div_ceil(3));
+    view.note = "raw materials".into();
+    Some(view)
 }
 
 fn show(host: &mut dyn ClientHost, title: &str, tabs: &[Tab], tab: u32) {
