@@ -1,7 +1,8 @@
 //! EMI for Horizon: an item and recipe viewer on the mod API's item panel.
 //!
 //! The ported behaviour follows EMI (https://github.com/emilyploszaj/emi, MIT): a searchable item list,
-//! left click for the recipes that make a stack, right click for the recipes that use it.
+//! left click for the recipes that make a stack, right click for the recipes that use it, `A` over a stack
+//! to favourite it (favourites lead the list; a search starting with `*` lists only them).
 
 mod recipes;
 
@@ -9,9 +10,10 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use mod_api::prelude::*;
-use mod_api::{ClientHost, ClientTickPostEvent, Hooks, Identifier, ItemKey, PanelEvent, PanelStyle, Stack};
+use mod_api::{ClientHost, ConfigPath, ClientTickPostEvent, Hooks, Identifier, ItemKey, PanelEvent, PanelStyle, Stack};
 
 const ID: &str = "emi";
+const FAVORITES: &str = "favorites.txt";
 
 #[derive(Default)]
 struct State {
@@ -24,6 +26,8 @@ struct State {
     /// The items the panel shows now (`all` filtered by `query`), by the index the panel reports.
     shown: Vec<Stack>,
     query: String,
+    /// Favourite items in the order they were added; they lead the list.
+    favorites: Vec<ItemKey>,
     /// The recipe page open, if any.
     page: Option<recipes::Page>,
 }
@@ -57,14 +61,41 @@ impl State {
     }
 
     fn refilter(&mut self) {
-        let words: Vec<String> = self.query.to_lowercase().split_whitespace().map(str::to_owned).collect();
-        self.shown = self
+        let only_favorites = self.query.starts_with('*');
+        let text = self.query.trim_start_matches('*').to_lowercase();
+        let words: Vec<&str> = text.split_whitespace().collect();
+        let matches: Vec<(bool, &Stack)> = self
             .all
             .iter()
             .zip(&self.haystack)
-            .filter(|(_, hay)| words.iter().all(|word| hay.contains(word.as_str())))
-            .map(|(stack, _)| stack.clone())
+            .filter(|(_, hay)| words.iter().all(|word| hay.contains(word)))
+            .map(|(stack, _)| (self.favorites.contains(&stack.item), stack))
+            .filter(|(favorite, _)| *favorite || !only_favorites)
             .collect();
+        // Favourites first, each group in registry order.
+        self.shown = matches.iter().filter(|(f, _)| *f).chain(matches.iter().filter(|(f, _)| !*f)).map(|(_, stack)| (*stack).clone()).collect();
+    }
+
+    fn load_favorites(&mut self, host: &dyn ClientHost) {
+        let Ok(path) = ConfigPath::new(FAVORITES) else { return };
+        let Ok(bytes) = host.data_files().read(&path) else { return };
+        let by_id: HashMap<&str, ItemKey> = self.ids.iter().map(|(key, id)| (id.as_str(), *key)).collect();
+        self.favorites = String::from_utf8_lossy(&bytes).lines().filter_map(|id| by_id.get(id.trim()).copied()).collect();
+    }
+
+    fn save_favorites(&self, host: &dyn ClientHost) {
+        let Ok(path) = ConfigPath::new(FAVORITES) else { return };
+        let text: Vec<&str> = self.favorites.iter().filter_map(|key| self.ids.get(key).map(String::as_str)).collect();
+        let _ = host.data_files().write(&path, text.join("\n").as_bytes());
+    }
+
+    fn toggle_favorite(&mut self, item: ItemKey) {
+        match self.favorites.iter().position(|key| *key == item) {
+            Some(at) => {
+                self.favorites.remove(at);
+            }
+            None => self.favorites.push(item),
+        }
     }
 }
 
@@ -76,6 +107,7 @@ impl Hooks for Emi {
             return;
         }
         state.load(host);
+        state.load_favorites(host);
         if state.all.is_empty() {
             return;
         }
@@ -106,6 +138,14 @@ impl Hooks for Emi {
             PanelEvent::SlotClicked { stack, right, .. } => {
                 let state = &mut *state;
                 recipes::open(&mut state.page, &state.ids, host, &stack, right)
+            }
+            PanelEvent::Key { key, stack } if key == "key.keyboard.a" => {
+                state.toggle_favorite(stack.item);
+                state.save_favorites(host);
+                if state.page.is_none() {
+                    state.refilter();
+                    host.panel_items(ID, state.shown.clone());
+                }
             }
             PanelEvent::Tab(tab) => recipes::tab(&mut state.page, host, tab),
             PanelEvent::Action(index) => recipes::transfer(&state.page, host, index),
