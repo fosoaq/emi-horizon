@@ -10,7 +10,7 @@ What EMI for Horizon does today is in the [README](README.md). This file is what
       only the public mod API, so it should build by moving the `[native] horizon` pin.
 - [ ] The `*` search (favourites only) and the "by name" list order: logic checked by reading the code. The test
       tool can now type into the panel's search box, but not delete from it.
-- [ ] The Build button of the Mors launcher with `emi-0.0.1.hmod` (tested on the dev build with the same pin).
+- [ ] The Build button of the Mors launcher with `emi-0.1.0.hmod` (tested on the dev build with the same pin).
 
 ## Recipes
 
