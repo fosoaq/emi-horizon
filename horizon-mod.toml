@@ -13,5 +13,5 @@ capabilities = ["registries"]
 # so the pin may move to any build that has the same hooks.
 [native]
 game = "26.3"
-horizon = "963cb7f374f28bc275c6f93545c95d5d33463483"
+horizon = "1c7d0b294f63a02f1444d7b1d475e9ae18e273e4"
 mixins = "e59da9094f0c2fdda6c627fe9eff22dec6a906f0"
