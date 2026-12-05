@@ -8,33 +8,30 @@ What EMI for Horizon does today is in the [README](README.md). This file is what
       game starts with them, but no mod with its own recipe types was available to look at the result.
 - [ ] A build for stock Horizon (no Mors fork): untested. Blocked while the SDK for it cannot be fetched; the code uses
       only the public mod API, so it should build by moving the `[native] horizon` pin.
-- [ ] The `*` search (favourites only): logic checked by reading the code; the panel's search box cannot be typed
-      into by the test tool.
+- [ ] The `*` search (favourites only) and the "by name" list order: logic checked by reading the code. The test
+      tool can now type into the panel's search box, but not delete from it.
 - [ ] The Build button of the Mors launcher with `emi-0.0.1.hmod` (tested on the dev build with the same pin).
 
 ## Recipes
 
-- [ ] Recipe tree that counts what is already in the inventory (the materials page lists the full raw cost only).
-- [ ] Choice of an alternative recipe or ingredient on the materials page (it takes the first recipe and the first
-      option of a tag).
-- [ ] Fluids: fluid inputs and outputs in recipe views, fluid containers.
-- [ ] Special crafting: banners, shield decoration, transmute rules (dyeing, armor trims shown as "trim" only).
-- [ ] Brewing recipes.
-- [ ] Loot and world recipes: block drops, mob drops, chest loot, "used in" for tags.
+- [ ] Choice of an alternative recipe on the materials page (it takes the first recipe; of a tag it takes an item
+      you carry, else the first). The missing-items view is a flat list, not a tree you can open level by level.
+- [ ] Fluids: fluid inputs and outputs in recipe views (the panel has fluid wells; modded recipe JSON is not read
+      for fluids yet), fluid containers.
+- [ ] Loot and world recipes: block drops, mob drops, chest loot. The client API has no loot table access.
 - [ ] The `+` button on non-crafting views (furnace, stonecutter, smithing table menus).
-- [ ] Tag pages: which items a tag ingredient stands for.
+- [ ] Tags no recipe names (the API cannot list tags, so the tags tab shows only those recipe files mention).
 
 ## Panel and interface
 
 - [ ] A look of its own: the game's item panel is used as it is. EMI's own look (side panels, tabs, config screen)
       would need a screen drawn through `DrawContext` and its own input hooks.
 - [ ] Favourite marker on items (the panel API cannot draw over its cells; favourites only lead the list now).
-- [ ] Sorting and filters: by mod, by tag, by creative tab; item list in creative-tab order instead of registry order.
+      Favourites are kept per item, so one potion favourites every potion of that bottle.
+- [ ] Item list in creative-tab order (no API for creative tabs); filters by tag.
 - [ ] Creative mode: the panel does not show beside the creative screen.
-- [ ] Item tooltips that show the id and the source mod.
-- [ ] Translations of the interface strings ("Recipes", "Uses", "raw materials", "trim").
-- [ ] A settings page (Options > Mods): key for favourites, panel style, list order.
-- [ ] Cheating: give an item to the player from the panel (creative or `/give`), with a setting that turns it off.
+- [ ] Rebindable keys (`A`, `R`, `U` are fixed: the panel reports raw keys, not key mappings).
+- [ ] Translations beyond English and Russian.
 
 ## Releases
 
