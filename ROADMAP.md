@@ -10,6 +10,8 @@ What EMI for Horizon does today is in the [README](README.md). This file is what
       only the public mod API, so it should build by moving the `[native] horizon` pin.
 - [ ] The `*` search (favourites only) and the "by name" list order: logic checked by reading the code. The test
       tool can now type into the panel's search box, but not delete from it.
+- [ ] Cheat mode in creative mode (it gives through the creative inventory there): only the `/give` path was tried, in
+      survival as an operator.
 - [ ] The Build button of the Mors launcher with `emi-0.1.0.hmod` (tested on the dev build with the same pin).
 
 ## Recipes
@@ -20,7 +22,7 @@ What EMI for Horizon does today is in the [README](README.md). This file is what
       for fluids yet), fluid containers.
 - [ ] Loot and world recipes: block drops, mob drops, chest loot. The client API has no loot table access.
 - [ ] The `+` button on non-crafting views (furnace, stonecutter, smithing table menus).
-- [ ] Tags no recipe names (the API cannot list tags, so the tags tab shows only those recipe files mention).
+- [ ] Tags that no recipe names: the API cannot list tags, so the tags tab shows only the tags recipe files mention.
 
 ## Panel and interface
 
