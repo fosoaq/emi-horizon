@@ -1,0 +1,23 @@
+{
+  "emi.recipes": "Рецепты",
+  "emi.uses": "Применение",
+  "emi.materials": "сырьё",
+  "emi.materials.missing": "не хватает (с учётом инвентаря)",
+  "emi.materials.complete": "всё есть",
+  "emi.special.trim": "отделка",
+  "emi.special.dye": "окрашивание",
+  "emi.special.banner_copy": "копирует узор",
+  "emi.special.shield": "узор флага",
+  "emi.special.book_copy": "копирует книгу",
+  "emi.special.rocket": "до 3 пороха, любые звёзды",
+  "emi.special.star": "красители, форма и эффекты",
+  "emi.special.fade": "цвета затухания",
+  "emi.special.map": "уменьшает масштаб",
+  "emi.settings.cheat": "Режим читов",
+  "emi.settings.cheat.tooltip": "Клик по списку предметов выдаёт предмет: левый — стак, правый — один. В творческом режиме или через /give, если вы оператор. R и U по-прежнему открывают рецепты и применение.",
+  "emi.settings.mod_name": "Название мода в подсказках",
+  "emi.settings.mod_name.tooltip": "Показывает внизу подсказки, из какого мода предмет.",
+  "emi.settings.order": "Порядок списка",
+  "emi.settings.order.id": "По id (моды вместе)",
+  "emi.settings.order.name": "По названию"
+}

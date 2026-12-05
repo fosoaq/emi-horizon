@@ -1,0 +1,23 @@
+{
+  "emi.recipes": "Recipes",
+  "emi.uses": "Uses",
+  "emi.materials": "raw materials",
+  "emi.materials.missing": "missing (inventory counted)",
+  "emi.materials.complete": "you have everything",
+  "emi.special.trim": "trim",
+  "emi.special.dye": "dyeing",
+  "emi.special.banner_copy": "copies the pattern",
+  "emi.special.shield": "banner pattern",
+  "emi.special.book_copy": "copies the book",
+  "emi.special.rocket": "up to 3 gunpowder, any stars",
+  "emi.special.star": "dyes, shape and effect items",
+  "emi.special.fade": "fade colours",
+  "emi.special.map": "zooms out",
+  "emi.settings.cheat": "Cheat mode",
+  "emi.settings.cheat.tooltip": "A click on the item list gives the item: left click a stack, right click one. Creative mode, or /give where you are an operator. R and U still open recipes and uses.",
+  "emi.settings.mod_name": "Mod name in tooltips",
+  "emi.settings.mod_name.tooltip": "Shows the mod an item comes from at the foot of its tooltip.",
+  "emi.settings.order": "Item list order",
+  "emi.settings.order.id": "By id (mods together)",
+  "emi.settings.order.name": "By name"
+}
