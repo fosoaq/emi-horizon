@@ -1,7 +1,7 @@
 id = "emi"
 name = "EMI"
-version = "0.1.0"
-description = "EMI, an item and recipe viewer, ported to Horizon."
+version = "0.1.1"
+description = "EMI for Horizon: an item and recipe viewer."
 authors = ["fosoaq"]
 license = "MIT"
 credits = "A port of EMI by Emi (emilyploszaj/emi, MIT). The icon uses its EMI lettering."
