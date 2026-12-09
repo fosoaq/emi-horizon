@@ -10,34 +10,46 @@ public mod API (no mixins), so it is not tied to one client.
   and lingering potion brewing makes.
   - Search supports plain words (by id or translated name), `@mod`, `#tag`, `-negation`, `a | b`
     OR, `"quoted phrases"`, and `*` for favourites only. Right-click the search box to clear it.
-- Left click an item (or press `R` over any item in the inventory, containers, or item list): opens
-  EMI's **centered Recipe Screen** near the top of the screen while keeping the right-hand item list
-  visible and interactive.
+- **Dedicated left-hand Favourites Sidebar** beside survival inventory, container, workstation, and
+  creative screens, automatically avoiding screen exclusion areas (such as the vanilla Recipe Book),
+  with pagination (`< 1 / N >`), scroll-wheel paging, hover tooltips, and component-aware persistence
+  between sessions.
+- Left click an item (or press `View Recipes`, default `R`, over any item in the inventory,
+  containers, creative tabs, right item list, or left favourites sidebar): opens EMI's **centered
+  Recipe Screen** near the top of the screen while keeping both sidebars visible and interactive.
   - Tabs are ordered like EMI's `VanillaPlugin` (Crafting, Smelting, Blasting, Smoking, Campfire
     Cooking, Stonecutting, Smithing, Brewing, modded types), with workstation slots along the bottom
-    bar, scrolling page/tab navigation, and full Back/Forward history (`Backspace` / mouse buttons
-    4 & 5; `Esc` closes the recipe view without closing the container).
-- Right click an item (or press `U`): shows all recipes that use it (direct-item recipes sorted
-  before tag recipes, plus workstation uses and a `Tag` tab at the end).
+    bar, scrolling page/tab navigation, and full Back/Forward history (`History Back`, default
+    `Backspace`, or mouse buttons 4 & 5; `Esc` closes the recipe view without closing the container).
+- Right click an item (or press `View Uses`, default `U`): shows all recipes that use it (direct-item
+  recipes sorted before tag recipes, plus workstation uses and a `Tag` tab at the end).
 - Special crafting shown with an example: dyeing, banner copying, shield patterns, book copying,
   tipped arrows, fireworks, map zooming, decorated pots, armor trims.
-- `+` fill button on crafting recipes moves ingredients from your inventory into the open crafting
-  grid (`Shift+click` for max; hovering `+` highlights missing ingredient slots in red).
-- `T` **Recipe Tree (Bill of Materials)** button on craftable recipes calculates exact leftover-aware
-  raw materials, inventory-counted missing items, and leftover intermediates, with adjustable batch
-  size (`-` / `+`, `Shift` steps by 8).
-- `A` over any item (including slots in the recipe screen) toggles favourites (component-aware, so
-  individual potions are favourited independently, persisted between sessions).
+- **`+` Fill button** on crafting recipes AND workstation recipes (**Furnace, Blast Furnace, Smoker,
+  Stonecutter** — including selecting the exact stonecutting recipe button — **Smithing Table, and
+  Brewing Stand**) moves ingredients from your inventory into the open station (`Shift+click` for
+  max; hovering `+` highlights missing ingredient slots in red).
+- **`T` Interactive Recipe Tree (Bill of Materials)** on Crafting, Cooking, Stonecutting, Smithing,
+  and Brewing recipes renders a node-by-node crafting tree with orthogonal connectors and leftover-aware
+  raw/missing/leftover totals:
+  - Left-click any node to open EMI's **Recipe Resolution Picker** and switch to an alternative
+    recipe (including tag substitutions like Birch Planks instead of Oak Planks, or expanding base
+    items like Iron Ingot via Smelting/Blasting) or mark it as a Raw/Base material.
+  - Right-click a node to fold/unfold its branch; `Shift+Right-click` toggles Raw/Base directly.
+  - Adjust batch size with `-` / `+` (`Shift` steps by 8), or click the `xN` batch label to snap to
+    the **ideal zero-leftover batch**; click `R` in the header to reset custom recipe choices.
+- **Rebindable keys** under **Options > Controls > EMI**: `View Recipes` (`R`), `View Uses` (`U`),
+  `Toggle Favorite` (`A`), and `History Back` (`Backspace`).
 - The mod an item comes from at the foot of every tooltip.
-- **Options > Mods > EMI**: cheat mode (a click on the list gives the item preserving components:
-  creative mode, or `/give` where you are an operator), mod name in tooltips, and list order (by id
-  or by name).
+- **Options > Mods > EMI**: cheat mode (a click on the item list or favourites sidebar gives the item
+  preserving components: direct creative give in creative mode, or `/give` where you are an operator),
+  mod name in tooltips, and list order (by id or by name).
 - English and Russian.
 
 ## Testing
 
-The game-independent core (`src/core/`, `emi-core`) includes an automated parity test suite checked
-against original EMI (`emilyploszaj/emi`, branch `1.21`):
+The game-independent core (`src/core/`, `emi-core`) includes an automated 22-test parity suite
+checked against original EMI (`emilyploszaj/emi`, branch `1.21`):
 
 ```sh
 cargo test --manifest-path src/core/Cargo.toml

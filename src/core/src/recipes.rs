@@ -215,7 +215,7 @@ impl RecipeIndex {
         self.recipes.iter().find(|r| r.id == id)
     }
 
-    /// Return crafting recipes that produce `item_id` (used by BoM expansion).
+    /// Return crafting recipes that produce `item_id` (used by default BoM auto-expansion).
     pub fn crafting_recipes_producing(&self, item_id: &str) -> Vec<&RecipeEntry> {
         self.recipes
             .iter()
@@ -225,6 +225,61 @@ impl RecipeIndex {
                     && r.primary_output().is_some_and(|out| out.id == item_id && out.components.is_empty())
             })
             .collect()
+    }
+
+    /// Return all tree-eligible recipes (crafting, smelting, blasting, smoking, campfire,
+    /// stonecutting, smithing, brewing) that produce `picked`, ordered by EMI category priority.
+    pub fn tree_recipes_producing(&self, picked: &ItemEntry) -> Vec<&RecipeEntry> {
+        let mut list: Vec<&RecipeEntry> = self
+            .recipes
+            .iter()
+            .filter(|r| {
+                r.supports_tree
+                    && !matches!(r.category, RecipeCategory::Tag)
+                    && r.matches_output(picked)
+            })
+            .collect();
+        list.sort_by(|a, b| a.category.cmp(&b.category).then_with(|| a.id.cmp(&b.id)));
+        list
+    }
+
+    /// Recipes producing any item in `candidates` (used by the Recipe Tree resolution picker when
+    /// resolving a tag ingredient like `#minecraft:planks`). Deduplicated by recipe id.
+    pub fn recipes_for_candidates(&self, candidates: &[ItemEntry]) -> Vec<CategoryTab> {
+        if candidates.len() == 1 {
+            return self.recipes_for(&candidates[0]);
+        }
+        let mut by_cat: BTreeMap<RecipeCategory, Vec<RecipeEntry>> = BTreeMap::new();
+        let mut seen = std::collections::HashSet::new();
+        for recipe in &self.recipes {
+            if matches!(recipe.category, RecipeCategory::Tag) {
+                continue;
+            }
+            if candidates.iter().any(|cand| recipe.matches_output(cand)) && seen.insert(recipe.id.clone()) {
+                by_cat.entry(recipe.category.clone()).or_default().push(recipe.clone());
+            }
+        }
+        finalize_tabs(by_cat, None)
+    }
+
+    /// Find the vanilla/Horizon stonecutter button index (`0..N`) for `recipe_id` when `input_id`
+    /// is placed in slot 0 of a stonecutter menu (`StonecutterMenu` iterates stonecutting recipes
+    /// in load order).
+    pub fn stonecutter_button_index(&self, input_id: &str, recipe_id: &str) -> Option<i32> {
+        let probe = ItemEntry::plain(input_id);
+        let mut idx = 0i32;
+        for recipe in &self.recipes {
+            if !matches!(recipe.category, RecipeCategory::Stonecutting) {
+                continue;
+            }
+            if recipe.matches_input(&probe) {
+                if recipe.id == recipe_id {
+                    return Some(idx);
+                }
+                idx += 1;
+            }
+        }
+        None
     }
 }
 

@@ -857,3 +857,327 @@ fn page_baking_and_wrapping_matches_recipe_tab() {
     assert_eq!(layout_back.page_index, 0);
 }
 
+// =========================================================================
+// PARITY CLAIM 9: Interactive Recipe Tree & Alternative Recipe Resolution
+// Ref: dev.emi.emi.bom.MaterialTree + BoMScreen + RecipeScreen.resolve
+// =========================================================================
+
+#[test]
+fn interactive_recipe_tree_alternative_recipe_substitution_and_raw_toggle() {
+    use emi_core::bom::{compute_bom_with_resolutions, NodeResolution, TreeResolutions};
+
+    let mut index = build_vanilla_fixture();
+    // Add birch planks recipe & bamboo sticks alternative to test tag & recipe choices!
+    index.recipes.push(RecipeEntry {
+        id: "minecraft:birch_planks".into(),
+        category: RecipeCategory::Crafting,
+        kind: RecipeKind::Crafting {
+            slots: normalize_shapeless_grid(vec![vec![ItemEntry::plain("minecraft:birch_log")]]),
+            output: ItemEntry::with_count("minecraft:birch_planks", 4),
+            shapeless: true,
+            note: String::new(),
+        },
+        transferable: true,
+        supports_tree: true,
+    });
+    // Allow blasting/smelting iron ingot to be chosen inside the tree!
+    for r in &mut index.recipes {
+        if matches!(r.category, RecipeCategory::Smelting | RecipeCategory::Blasting) {
+            r.supports_tree = true;
+        }
+    }
+
+    let empty = HashMap::new();
+    let pick = index.get_by_id("minecraft:wooden_pickaxe").unwrap();
+
+    // 1. Default Wooden Pickaxe tree expands to Oak Logs and identifies ideal_batch = 2 (zero leftovers).
+    let default_bom = compute_bom(&index, pick, 1, &empty).unwrap();
+    assert_eq!(default_bom.ideal_batch, 2);
+    assert_eq!(default_bom.tree.key, StackKey::plain("minecraft:wooden_pickaxe"));
+    assert_eq!(default_bom.tree.children.len(), 2); // oak_planks + stick
+    assert_eq!(default_bom.raw_costs, vec![(ItemEntry::with_count("minecraft:oak_log", 2), 2)]);
+
+    // 2. User clicks Oak Planks in the tree and picks `minecraft:birch_planks` instead!
+    //    Since `#minecraft:planks` contains birch_planks, substituting oak_planks -> birch_planks
+    //    recalculates the ENTIRE tree (including sticks!) to cost 2 Birch Logs!
+    let mut res = TreeResolutions::default();
+    res.set_recipe(
+        StackKey::plain("minecraft:oak_planks"),
+        StackKey::plain("minecraft:birch_planks"),
+        "minecraft:birch_planks".into(),
+    );
+    let birch_bom = compute_bom_with_resolutions(&index, pick, 1, &empty, &res).unwrap();
+    assert_eq!(birch_bom.raw_costs, vec![(ItemEntry::with_count("minecraft:birch_log", 2), 2)]);
+    assert!(birch_bom.tree.children.iter().any(|c| c.key == StackKey::plain("minecraft:birch_planks") && c.custom_resolved));
+
+    // 3. User marks `minecraft:stick` as Raw/Base material (Shift+Right-click):
+    //    Now raw costs are 2 Sticks + 1 Birch Log (4 planks - 3 used = 1 leftover birch plank)!
+    res.toggle_raw(StackKey::plain("minecraft:stick"));
+    assert_eq!(res.recipes.get(&StackKey::plain("minecraft:stick")), Some(&NodeResolution::Raw));
+    let raw_stick_bom = compute_bom_with_resolutions(&index, pick, 1, &empty, &res).unwrap();
+    let cost_map: HashMap<String, u32> =
+        raw_stick_bom.raw_costs.iter().map(|(e, c)| (e.id.clone(), *c)).collect();
+    assert_eq!(cost_map.get("minecraft:stick"), Some(&2));
+    assert_eq!(cost_map.get("minecraft:birch_log"), Some(&1));
+
+    // 4. User folds `minecraft:birch_planks` (Right-click): its children hide in the graph,
+    //    while raw costs STILL include Birch Logs!
+    res.toggle_collapsed(StackKey::plain("minecraft:birch_planks"));
+    let folded_bom = compute_bom_with_resolutions(&index, pick, 1, &empty, &res).unwrap();
+    let planks_node = folded_bom
+        .tree
+        .children
+        .iter()
+        .find(|c| c.key == StackKey::plain("minecraft:birch_planks"))
+        .unwrap();
+    assert!(planks_node.collapsed);
+    assert!(planks_node.children.is_empty());
+    assert!(folded_bom.raw_costs.iter().any(|(e, _)| e.id == "minecraft:birch_log"));
+
+    // 5. User can explicitly expand a natural base item (`iron_ingot` in Iron Pickaxe -> Blasting Raw Iron)!
+    let iron_pick = RecipeEntry {
+        id: "minecraft:iron_pickaxe".into(),
+        category: RecipeCategory::Crafting,
+        kind: RecipeKind::Crafting {
+            slots: normalize_shaped_grid(
+                3,
+                3,
+                vec![
+                    vec![ItemEntry::plain("minecraft:iron_ingot")],
+                    vec![ItemEntry::plain("minecraft:iron_ingot")],
+                    vec![ItemEntry::plain("minecraft:iron_ingot")],
+                    vec![],
+                    vec![ItemEntry::plain("minecraft:stick")],
+                    vec![],
+                    vec![],
+                    vec![ItemEntry::plain("minecraft:stick")],
+                    vec![],
+                ],
+            ),
+            output: ItemEntry::plain("minecraft:iron_pickaxe"),
+            shapeless: false,
+            note: String::new(),
+        },
+        transferable: true,
+        supports_tree: true,
+    };
+    let mut iron_res = TreeResolutions::default();
+    iron_res.set_recipe(
+        StackKey::plain("minecraft:iron_ingot"),
+        StackKey::plain("minecraft:iron_ingot"),
+        "minecraft:iron_ingot_from_blasting_raw_iron".into(),
+    );
+    let iron_bom = compute_bom_with_resolutions(&index, &iron_pick, 1, &empty, &iron_res).unwrap();
+    let iron_costs: HashMap<String, u32> =
+        iron_bom.raw_costs.iter().map(|(e, c)| (e.id.clone(), *c)).collect();
+    assert_eq!(iron_costs.get("minecraft:raw_iron"), Some(&3));
+    assert_eq!(iron_costs.get("minecraft:iron_ingot"), None);
+}
+
+#[test]
+fn resolution_picker_and_bom_tree_hit_testing() {
+    use emi_core::layout::ResolveTarget;
+
+    let index = build_vanilla_fixture();
+    let pick = index.get_by_id("minecraft:wooden_pickaxe").unwrap().clone();
+    let state = RecipeScreenState::bom(pick.clone());
+    let report = compute_bom(&index, &pick, 1, &HashMap::new()).unwrap();
+    let layout = compute_layout(&state, 640.0, 360.0, Some(460.0), Some(&report));
+    let bom = layout.bom.as_ref().unwrap();
+
+    // Tree graph has nodes (root + intermediates + leaves) and orthogonal connector edges
+    assert!(bom.tree_nodes.len() >= 4, "expected full tree graph, got {}", bom.tree_nodes.len());
+    assert!(!bom.tree_edges.is_empty(), "expected orthogonal tree edges");
+
+    // Clicking the root tree node and a child tree node hit-test as BomTreeNode(idx)
+    let n0 = &bom.tree_nodes[0];
+    assert!(n0.is_root);
+    assert_eq!(hit_test(&layout, n0.rect[0] + 4.0, n0.rect[1] + 4.0), HitTarget::BomTreeNode(0));
+
+    let n1 = &bom.tree_nodes[1];
+    assert!(!n1.is_root);
+    assert_eq!(hit_test(&layout, n1.rect[0] + 4.0, n1.rect[1] + 4.0), HitTarget::BomTreeNode(1));
+
+    // Clicking batch label hits BomIdealBatch
+    assert_eq!(
+        hit_test(&layout, bom.batch_label_rect[0] + 4.0, bom.batch_label_rect[1] + 4.0),
+        HitTarget::BomIdealBatch
+    );
+
+    // Resolution picker mode shows ResolveButton (✓) and ResolveRawButton (Raw)
+    let tabs = index.recipes_for(&ItemEntry::plain("minecraft:oak_planks"));
+    let resolve_state = RecipeScreenState::resolve(
+        tabs,
+        ResolveTarget {
+            key: StackKey::plain("minecraft:oak_planks"),
+            slot_key: StackKey::plain("minecraft:oak_planks"),
+            is_root: false,
+        },
+    )
+    .unwrap();
+    let rlayout = compute_layout(&resolve_state, 640.0, 360.0, Some(460.0), None);
+    assert!(rlayout.resolving);
+    let rbtn = rlayout.recipes[0].resolve_button.expect("resolve checkmark button");
+    assert!(rlayout.recipes[0].fill_button.is_none());
+    assert!(rlayout.recipes[0].tree_button.is_none());
+    assert_eq!(
+        hit_test(&rlayout, rbtn[0] + 2.0, rbtn[1] + 2.0),
+        HitTarget::ResolveButton { recipe_index: 0 }
+    );
+    let raw_btn = rlayout.resolve_raw_button.expect("raw button for non-root resolve");
+    assert_eq!(
+        hit_test(&rlayout, raw_btn[0] + 4.0, raw_btn[1] + 4.0),
+        HitTarget::ResolveRawButton
+    );
+}
+
+// =========================================================================
+// PARITY CLAIM 10: Dedicated Left-Hand Favourites Sidebar
+// Ref: dev.emi.emi.screen.EmiScreenManager (SidebarType.FAVORITES)
+// =========================================================================
+
+#[test]
+fn left_favorites_sidebar_layout_pagination_and_exclusion_avoidance() {
+    use emi_core::favorites::{compute_favorites_layout, hit_test_favorites, FavoritesHit};
+
+    let container = [232.0, 97.0, 176.0, 166.0];
+
+    // Empty favourites -> hidden cleanly
+    assert!(compute_favorites_layout(0, 0, 640.0, 360.0, container, &[]).is_none());
+
+    // 4 favourites on 640x360 with no exclusions -> sits cleanly left of container
+    let fl = compute_favorites_layout(4, 0, 640.0, 360.0, container, &[]).unwrap();
+    assert!(fl.panel[0] >= 4.0);
+    assert!(fl.panel[0] + fl.panel[2] <= container[0] - 8.0);
+    assert_eq!(fl.slots.len(), 4);
+    assert_eq!(fl.page_count, 1);
+    assert!(fl.prev_btn.is_none());
+    let s2 = &fl.slots[2];
+    assert_eq!(hit_test_favorites(&fl, s2.rect[0] + 4.0, s2.rect[1] + 4.0), FavoritesHit::Slot(2));
+    assert_eq!(hit_test_favorites(&fl, 500.0, 100.0), FavoritesHit::Outside);
+
+    // Vanilla Recipe Book exclusion on the left (`[80, 97, 149, 166]`) shrinks sidebar to stay clear!
+    let recipe_book = [80.0, 97.0, 149.0, 166.0];
+    let fl_narrow = compute_favorites_layout(6, 0, 640.0, 360.0, container, &[recipe_book]).unwrap();
+    assert!(
+        fl_narrow.panel[0] + fl_narrow.panel[2] <= recipe_book[0] - 4.0,
+        "sidebar right {} must stay clear of recipe book at {}",
+        fl_narrow.panel[0] + fl_narrow.panel[2],
+        recipe_book[0]
+    );
+
+    // Many favourites paginate cleanly with `<` and `>` buttons
+    let fl_paged = compute_favorites_layout(200, 1, 640.0, 200.0, container, &[]).unwrap();
+    assert!(fl_paged.page_count >= 2);
+    assert_eq!(fl_paged.page, 1);
+    let prev = fl_paged.prev_btn.unwrap();
+    let next = fl_paged.next_btn.unwrap();
+    assert_eq!(hit_test_favorites(&fl_paged, prev[0] + 2.0, prev[1] + 2.0), FavoritesHit::PrevPage);
+    assert_eq!(hit_test_favorites(&fl_paged, next[0] + 2.0, next[1] + 2.0), FavoritesHit::NextPage);
+}
+
+// =========================================================================
+// PARITY CLAIM 11: Non-Crafting Station `+` Fill Transfer Planner
+// Ref: dev.emi.emi.handler.CookingRecipeHandler + StonecuttingRecipeHandler
+// =========================================================================
+
+#[test]
+fn station_transfer_planner_furnace_stonecutter_smithing_and_brewing() {
+    use emi_core::layout::compute_layout_with_station;
+    use emi_core::transfer::{plan_station_transfer, SlotSnapshot, StationMenu, TransferStep};
+
+    let index = build_vanilla_fixture();
+
+    // 1. Furnace: clears mismatched item in slot 0, then moves 1 raw iron (normal) or full stack (shift)
+    let smelt = index.get_by_id("minecraft:iron_ingot_from_smelting_raw_iron").unwrap();
+    let mut furnace_slots = vec![SlotSnapshot { item: None }; 39];
+    furnace_slots[0] = SlotSnapshot { item: Some(ItemEntry::with_count("minecraft:cobblestone", 5)) };
+    furnace_slots[3] = SlotSnapshot { item: Some(ItemEntry::with_count("minecraft:raw_iron", 12)) };
+
+    let steps_one = plan_station_transfer(StationMenu::Furnace, smelt, &furnace_slots, true, false, None).unwrap();
+    assert_eq!(
+        steps_one,
+        vec![
+            TransferStep::QuickMove(0),
+            TransferStep::PickupLeft(3),
+            TransferStep::PickupRight(0),
+            TransferStep::PickupLeft(3),
+        ]
+    );
+
+    let steps_max = plan_station_transfer(StationMenu::Furnace, smelt, &furnace_slots, true, true, None).unwrap();
+    assert_eq!(
+        steps_max,
+        vec![
+            TransferStep::QuickMove(0),
+            TransferStep::PickupLeft(3),
+            TransferStep::PickupLeft(0),
+        ]
+    );
+
+    // 2. Stonecutter: moves stone into slot 0 AND clicks exact button index!
+    let sc_recipe = RecipeEntry {
+        id: "minecraft:stone_slab_from_stone_stonecutting".into(),
+        category: RecipeCategory::Stonecutting,
+        kind: RecipeKind::Stonecutting {
+            input: vec![ItemEntry::plain("minecraft:stone")],
+            output: ItemEntry::with_count("minecraft:stone_slab", 2),
+        },
+        transferable: false,
+        supports_tree: true,
+    };
+    let mut sc_slots = vec![SlotSnapshot { item: None }; 38];
+    sc_slots[5] = SlotSnapshot { item: Some(ItemEntry::with_count("minecraft:stone", 1)) };
+    let sc_steps = plan_station_transfer(StationMenu::Stonecutter, &sc_recipe, &sc_slots, true, false, Some(2)).unwrap();
+    assert_eq!(
+        sc_steps,
+        vec![
+            TransferStep::PickupLeft(5),
+            TransferStep::PickupLeft(0),
+            TransferStep::ClickButton(2),
+        ]
+    );
+
+    // 3. Smithing Table: fills template (0), base (1), addition (2)
+    let smith = RecipeEntry {
+        id: "minecraft:netherite_pickaxe_smithing".into(),
+        category: RecipeCategory::Smithing,
+        kind: RecipeKind::Smithing {
+            template: vec![ItemEntry::plain("minecraft:netherite_upgrade_smithing_template")],
+            base: vec![ItemEntry::plain("minecraft:diamond_pickaxe")],
+            addition: vec![ItemEntry::plain("minecraft:netherite_ingot")],
+            output: ItemEntry::plain("minecraft:netherite_pickaxe"),
+            note: String::new(),
+        },
+        transferable: false,
+        supports_tree: true,
+    };
+    let mut smith_slots = vec![SlotSnapshot { item: None }; 40];
+    smith_slots[4] = SlotSnapshot { item: Some(ItemEntry::with_count("minecraft:netherite_upgrade_smithing_template", 1)) };
+    smith_slots[5] = SlotSnapshot { item: Some(ItemEntry::with_count("minecraft:diamond_pickaxe", 1)) };
+    smith_slots[6] = SlotSnapshot { item: Some(ItemEntry::with_count("minecraft:netherite_ingot", 3)) };
+    let smith_steps = plan_station_transfer(StationMenu::Smithing, &smith, &smith_slots, true, false, None).unwrap();
+    assert_eq!(
+        smith_steps,
+        vec![
+            TransferStep::PickupLeft(4),
+            TransferStep::PickupLeft(0),
+            TransferStep::PickupLeft(5),
+            TransferStep::PickupLeft(1),
+            TransferStep::PickupLeft(6),
+            TransferStep::PickupRight(2),
+            TransferStep::PickupLeft(6),
+        ]
+    );
+
+    // 4. Layout enables `+` fill button on Smelting ONLY when Furnace is open!
+    let tabs = index.recipes_for(&ItemEntry::plain("minecraft:iron_ingot"));
+    let mut state = RecipeScreenState::recipes(tabs).unwrap();
+    state.set_tab(1); // Smelting tab
+    let closed_layout = compute_layout_with_station(&state, 640.0, 360.0, Some(460.0), None, Some(StationMenu::Inventory));
+    assert!(closed_layout.recipes[0].fill_button.is_none());
+    let furnace_layout = compute_layout_with_station(&state, 640.0, 360.0, Some(460.0), None, Some(StationMenu::Furnace));
+    assert!(furnace_layout.recipes[0].fill_button.is_some());
+}
+
+

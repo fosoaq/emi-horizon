@@ -7,7 +7,11 @@ use emi_core::recipes::{
     extract_tag_names, is_vanilla_type, normalize_shaped_grid, normalize_shapeless_grid,
     RecipeIndex,
 };
-use mod_api::{ClientHost, Identifier, Ingredient, ItemKey, ItemStack, Recipe, RecipeRule, RecipeTemplate, Stack};
+use emi_core::transfer::{plan_station_transfer, SlotSnapshot, StationMenu, TransferStep};
+use mod_api::{
+    ClientHost, Identifier, Ingredient, ItemKey, ItemStack, MenuClick, MouseButton, Recipe,
+    RecipeRule, RecipeTemplate, Stack,
+};
 
 use crate::tr;
 
@@ -142,7 +146,7 @@ fn rule_entry(host: &dyn ClientHost, ids: &HashMap<ItemKey, String>, recipe: &Re
                 category: RecipeCategory::Stonecutting,
                 kind: RecipeKind::Stonecutting { input: in_entries, output: out },
                 transferable: false,
-                supports_tree: false,
+                supports_tree: true,
             })
         }
         RecipeRule::SmithingTransform { template, base, addition, result } => {
@@ -164,7 +168,7 @@ fn rule_entry(host: &dyn ClientHost, ids: &HashMap<ItemKey, String>, recipe: &Re
                     note: String::new(),
                 },
                 transferable: false,
-                supports_tree: false,
+                supports_tree: true,
             })
         }
         RecipeRule::SmithingTrim { template, base, addition, .. } => {
@@ -345,7 +349,7 @@ fn brewing_entry(host: &dyn ClientHost, recipe: &Recipe) -> Option<RecipeEntry> 
         category: RecipeCategory::Brewing,
         kind: RecipeKind::Brewing { bottle: bottles, reagent: reagents, output: made },
         transferable: false,
-        supports_tree: false,
+        supports_tree: true,
     })
 }
 
@@ -498,7 +502,7 @@ fn convert_recipe(
                     infini_burn,
                 },
                 transferable: false,
-                supports_tree: false,
+                supports_tree: true,
             })
         }
         // Modded or unknown recipe types: parse directly from JSON (even when `recipe.results` is empty!).
@@ -625,4 +629,82 @@ pub fn resolve_item_stack(
     }
     let &key = id_to_key.get(&entry.id)?;
     ItemStack::new(key, entry.count.clamp(1, 99)).or_else(|| Some(ItemStack::of(key)))
+}
+
+/// Execute a non-crafting station `+` recipe transfer (Furnace, Blast Furnace, Smoker,
+/// Stonecutter, Smithing Table, Brewing Stand) via `MenuRef::click` and `MenuRef::click_button`.
+pub fn execute_station_transfer(
+    host: &mut dyn ClientHost,
+    ids: &HashMap<ItemKey, String>,
+    index: &RecipeIndex,
+    station: StationMenu,
+    recipe: &RecipeEntry,
+    max: bool,
+) -> bool {
+    let Some(menu) = host.screen_menu() else {
+        return false;
+    };
+    let Some(slot_count) = menu.slot_count(host) else {
+        return false;
+    };
+    let cursor_empty = menu.carried(host).is_some_and(|c| c.is_none());
+    let mut snapshots = Vec::with_capacity(slot_count);
+    for idx in 0..slot_count {
+        let item = menu
+            .slot(host, idx)
+            .flatten()
+            .and_then(|stack| {
+                let id = ids.get(&stack.item())?.clone();
+                Some(ItemEntry::with_count(id, stack.count().max(1)))
+            });
+        snapshots.push(SlotSnapshot { item });
+    }
+
+    let stonecutter_button = if station == StationMenu::Stonecutter {
+        if let RecipeKind::Stonecutting { input, .. } = &recipe.kind {
+            // Pick the input item the player actually has in slot 0 or inventory.
+            let chosen_input = snapshots
+                .iter()
+                .filter_map(|s| s.item.as_ref())
+                .find(|held| input.iter().any(|cand| held.matches(cand)))
+                .map(|e| e.id.as_str())
+                .or_else(|| input.first().map(|e| e.id.as_str()));
+            chosen_input.and_then(|in_id| index.stonecutter_button_index(in_id, &recipe.id))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let Ok(steps) = plan_station_transfer(station, recipe, &snapshots, cursor_empty, max, stonecutter_button) else {
+        return false;
+    };
+
+    let mut click_batch: Vec<MenuClick> = Vec::new();
+    let mut any_sent = false;
+    for step in steps {
+        match step {
+            TransferStep::PickupLeft(slot) => {
+                click_batch.push(MenuClick::Pickup { slot: Some(slot), button: MouseButton::Left });
+            }
+            TransferStep::PickupRight(slot) => {
+                click_batch.push(MenuClick::Pickup { slot: Some(slot), button: MouseButton::Right });
+            }
+            TransferStep::QuickMove(slot) => {
+                click_batch.push(MenuClick::QuickMove { slot });
+            }
+            TransferStep::ClickButton(btn) => {
+                if !click_batch.is_empty() {
+                    any_sent |= menu.click(host, &click_batch);
+                    click_batch.clear();
+                }
+                any_sent |= menu.click_button(host, btn);
+            }
+        }
+    }
+    if !click_batch.is_empty() {
+        any_sent |= menu.click(host, &click_batch);
+    }
+    any_sent
 }

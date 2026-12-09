@@ -9,30 +9,34 @@ What EMI for Horizon does today is in the [README](README.md). This file is what
       for visual inspection yet.
 - [ ] A build for stock Horizon (no Mors fork): untested. Blocked while the SDK for it cannot be
       fetched; the code uses only the public mod API, so it should build by moving `[native] horizon`.
-- [ ] Cheat mode in creative mode (direct creative give path): only the `/give` path was tried in
-      survival as an operator.
+- [x] Cheat mode in creative mode (direct creative give path): verified live in creative mode (`host.give`
+      adds stacks directly with no `/give` chat command).
 - [ ] The Build button of the Mors launcher with a packed `.hmod` (tested on the dev build with the
       same pin).
 
 ## Recipes
 
-- [ ] Choice of an alternative recipe inside the Recipe Tree / BoM view (it selects a deterministic
-      inventory-aware crafting recipe automatically; the BoM view shows flat raw/missing/leftover
-      totals rather than an interactive node-by-node tree graph).
+- [x] Choice of an alternative recipe inside the Recipe Tree / BoM view (`v0.3.0`: interactive
+      node-by-node tree graph, click any node for EMI's resolution picker with tag substitutions and
+      non-crafting recipes, fold/raw toggles, and ideal zero-leftover batch snapping).
 - [ ] Fluids: fluid inputs and outputs in recipe views and fluid containers.
 - [ ] Loot and world recipes: block drops, mob drops, chest loot (the client API has no loot table
       access).
-- [ ] The `+` button on non-crafting views (furnace, stonecutter, smithing table menus).
+- [x] The `+` button on non-crafting views (`v0.3.0`: Furnace, Blast Furnace, Smoker, Stonecutter
+      with automatic recipe button selection, Smithing Table, and Brewing Stand).
 - [ ] Tags that no recipe names: the API cannot list tags, so tag search and the tags tab include
       only tags mentioned in recipe files.
 
 ## Panel and interface
 
-- [ ] Dedicated left-hand favourites sidebar (favourites currently lead the right-hand item list and
-      can be filtered with `*`).
+- [x] Dedicated left-hand favourites sidebar (`v0.3.0`: exclusion-aware left sidebar on survival,
+      container, workstation, and creative screens with pagination, scroll paging, and tooltips).
 - [ ] Item list in creative-tab order (no API for creative tabs).
-- [ ] Creative mode: Horizon's built-in item panel currently hides beside the creative screen.
-- [ ] Rebindable keys (`A`, `R`, `U` are fixed: Horizon's panel reports raw keys, not key mappings).
+- [ ] Creative mode right-hand item panel: Horizon's built-in item panel currently hides beside the
+      creative screen (`v0.3.0` supports the left favourites sidebar, creative cheat give, and
+      `R`/`U`/`A` over any creative tab item to open the centered Recipe Screen).
+- [x] Rebindable keys (`v0.3.0`: `View Recipes`, `View Uses`, `Toggle Favorite`, and `History Back`
+      registered in Options > Controls > EMI).
 - [ ] Translations beyond English and Russian.
 
 ## Releases

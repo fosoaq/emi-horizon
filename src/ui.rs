@@ -6,15 +6,16 @@
 use std::collections::HashMap;
 
 use emi_core::bom::{can_craft_recipe, missing_slots, BomReport};
+use emi_core::favorites::{hit_test_favorites, FavoritesHit, FavoritesLayout};
 use emi_core::layout::{
     hit_test, rect_contains, BomLayout, DecorationLayout, HitTarget, RecipeBlockLayout,
-    RecipeScreenState, ScreenLayout, SlotLayout,
+    RecipeScreenState, ScreenLayout, SlotLayout, TreeNodeLayout,
 };
 use emi_core::model::{format_mod_name, ItemEntry, StackKey};
-use mod_api::{ClientHost, DrawContext, ItemKey, ItemStack, Text};
+use mod_api::{ClientHost, DrawContext, ItemKey, Text};
 
 use crate::recipes::{display_name, resolve_item_stack};
-use crate::{tr, MOD_NAME};
+use crate::{tr, CHEAT, MOD_NAME};
 
 // Authentic Minecraft / EMI nine-patch GUI panel colors (matches EMI `background.png`).
 const PANEL_BG: u32 = 0xFFC6C6C6;
@@ -122,6 +123,26 @@ fn draw_small_button(draw: &mut dyn DrawContext, rect: [f32; 4], label: &str, en
         0xFFFFFFFF
     };
     draw.text(label, [tx, ty], color, true);
+}
+
+/// Draw a crisp pixel checkmark inside a 12x12 resolution-select button (no font glyph dependency).
+fn draw_check_button(draw: &mut dyn DrawContext, rect: [f32; 4], hovered: bool) {
+    let sprite = if hovered {
+        "gui/sprites/widget/button_highlighted"
+    } else {
+        "gui/sprites/widget/button"
+    };
+    draw.gui_nine_slice(sprite, rect, u32::MAX);
+    let color = if hovered { 0xFF66FF66 } else { 0xFF28CC28 };
+    let x = rect[0] + 3.0;
+    let y = rect[1] + 3.0;
+    // Pixel checkmark (6x5)
+    draw.fill([x, y + 3.0, 1.0, 2.0], color);
+    draw.fill([x + 1.0, y + 4.0, 2.0, 1.0], color);
+    draw.fill([x + 2.0, y + 3.0, 1.0, 1.0], color);
+    draw.fill([x + 3.0, y + 2.0, 1.0, 1.0], color);
+    draw.fill([x + 4.0, y + 1.0, 1.0, 1.0], color);
+    draw.fill([x + 5.0, y, 1.0, 1.0], color);
 }
 
 /// Draw the miniature shapeless crossed-arrows icon (exact EMI indicator for shapeless recipes).
@@ -272,13 +293,28 @@ pub fn draw_recipe_screen(
     let cat_title = if layout.category_title_key.is_empty() {
         layout.category_title_fallback.clone()
     } else {
-        tr(host, layout.category_title_key.strip_prefix("emi.").unwrap_or(&layout.category_title_key), &layout.category_title_fallback)
+        tr(
+            host,
+            layout.category_title_key.strip_prefix("emi.").unwrap_or(&layout.category_title_key),
+            &layout.category_title_fallback,
+        )
     };
-    let cat_hovered = layout.bom.is_none() && rect_contains(layout.category_bar, mx, my);
-    let cat_color = if cat_hovered { 0xFF22FFFF } else { 0xFFFFFFFF };
+    let display_title = if layout.resolving {
+        format!("{}: {}", tr(host, "bom.resolve.prefix", "Pick"), cat_title)
+    } else {
+        cat_title
+    };
+    let cat_hovered = layout.bom.is_none() && !layout.resolving && rect_contains(layout.category_bar, mx, my);
+    let cat_color = if layout.resolving {
+        0xFFFFFF66
+    } else if cat_hovered {
+        0xFF22FFFF
+    } else {
+        0xFFFFFFFF
+    };
     draw_centered_clipped(
         draw,
-        &cat_title,
+        &display_title,
         layout.category_bar[0] + layout.category_bar[2] / 2.0,
         layout.category_bar[1] + 2.0,
         layout.category_bar[2] - 4.0,
@@ -343,6 +379,12 @@ pub fn draw_recipe_screen(
             }
         }
     }
+
+    // Optional "Raw" button in resolution-picker mode so the player can mark a node as base material
+    if let Some(r) = layout.resolve_raw_button {
+        let raw_lbl = tr(host, "bom.resolve.raw", "Raw");
+        draw_small_button(draw, r, &raw_lbl, true, rect_contains(r, mx, my));
+    }
 }
 
 fn draw_recipe_block(
@@ -402,7 +444,10 @@ fn draw_recipe_block(
         draw_slot(host, draw, slot, id_to_key, &missing_mask, mouse, cycle_tick);
     }
 
-    // `+` Fill button and `T` Tree button
+    // `+` Fill button, `T` Tree button, or `✓` Resolve button
+    if let Some(r) = block.resolve_button {
+        draw_check_button(draw, r, rect_contains(r, mx, my));
+    }
     if let Some(r) = block.fill_button {
         let can_craft = recipe.is_some_and(|rec| can_craft_recipe(rec, inventory));
         draw_small_button(draw, r, "+", can_craft || host.screen_menu().is_some(), fill_hovered);
@@ -446,6 +491,42 @@ fn draw_slot(
     }
 }
 
+fn draw_tree_node(
+    host: &dyn ClientHost,
+    draw: &mut dyn DrawContext,
+    node: &TreeNodeLayout,
+    id_to_key: &HashMap<String, ItemKey>,
+    mouse: [f32; 2],
+) {
+    let [mx, my] = mouse;
+    let [x, y, w, h] = node.rect;
+    draw_slot_frame(draw, node.rect, false);
+
+    // Subtle colored border accent: green if satisfied by inventory, amber if custom recipe override.
+    if node.satisfied {
+        draw.fill([x + 1.0, y + h - 2.0, w - 2.0, 1.0], 0xFF2EA82E);
+    }
+    if node.custom_resolved {
+        draw.fill([x, y, w, 1.0], 0xFFD99418);
+        draw.fill([x, y, 1.0, h], 0xFFD99418);
+    }
+
+    draw_item_entry(host, draw, id_to_key, &node.item, node.item_pos);
+
+    // Small corner badge: cyan dot if alternative recipes exist, gold `+` bar if folded/collapsed.
+    if node.collapsed {
+        draw.fill([x + w - 5.0, y + 1.0, 4.0, 4.0], 0xFF202020);
+        draw.fill([x + w - 4.0, y + 2.0, 2.0, 2.0], 0xFFFFD84D);
+    } else if node.alternative_count > 1 || (!node.is_root && node.recipe_id.is_none() && node.alternative_count > 0) {
+        let dot = if node.custom_resolved { 0xFFFFAA00 } else { 0xFF33B5E5 };
+        draw.fill([x + 1.0, y + 1.0, 3.0, 3.0], dot);
+    }
+
+    if rect_contains(node.rect, mx, my) {
+        draw.fill([x + 1.0, y + 1.0, w - 2.0, h - 2.0], HOVER_TINT);
+    }
+}
+
 fn draw_bom_body(
     host: &dyn ClientHost,
     draw: &mut dyn DrawContext,
@@ -456,22 +537,35 @@ fn draw_bom_body(
     let [mx, my] = mouse;
 
     draw_small_button(draw, bom.back_button, "<", true, rect_contains(bom.back_button, mx, my));
+    if let Some(r) = bom.reset_button {
+        draw_small_button(draw, r, "R", true, rect_contains(r, mx, my));
+    }
+
     draw_small_button(draw, bom.batch_minus, "-", true, rect_contains(bom.batch_minus, mx, my));
     draw_small_button(draw, bom.batch_plus, "+", true, rect_contains(bom.batch_plus, mx, my));
-    draw.text(&bom.batch_text, bom.batch_label_pos, 0xFF303030, false);
+    let batch_hovered = rect_contains(bom.batch_label_rect, mx, my);
+    let batch_color = if batch_hovered {
+        0xFF0055AA
+    } else if bom.ideal_batch != bom.root_item.count && bom.ideal_batch > 1 {
+        0xFF304060
+    } else {
+        0xFF303030
+    };
+    draw.text(&bom.batch_text, bom.batch_label_pos, batch_color, false);
 
-    // Target item
-    draw_slot_frame(draw, bom.root_slot, true);
-    draw_item_entry(
-        host,
-        draw,
-        id_to_key,
-        &bom.root_item,
-        [bom.root_slot[0] + 5.0, bom.root_slot[1] + 5.0],
-    );
-    if rect_contains(bom.root_slot, mx, my) {
-        draw.fill([bom.root_slot[0] + 1.0, bom.root_slot[1] + 1.0, 24.0, 24.0], HOVER_TINT);
+    // Interactive tree edges (orthogonal connectors matching EMI's `BoMScreen`)
+    for &edge in &bom.tree_edges {
+        draw.fill(edge, 0xFF555555);
     }
+    // Interactive tree nodes
+    for node in &bom.tree_nodes {
+        draw_tree_node(host, draw, node, id_to_key, mouse);
+    }
+
+    // Divider line between tree graph and totals footer
+    let div_x = bom.raw_header_pos[0];
+    let div_w = (bom.batch_plus[0] - div_x).max(160.0);
+    draw.fill([div_x, bom.divider_y, div_w, 1.0], 0xFF9A9A9A);
 
     // Raw Materials section
     let raw_label = tr(host, "materials", "Raw materials");
@@ -512,6 +606,90 @@ fn draw_bom_body(
             }
         }
     }
+}
+
+/// Render EMI's dedicated left-hand Favourites Sidebar (`screen_render_foreground`).
+pub fn draw_favorites_sidebar(
+    host: &dyn ClientHost,
+    draw: &mut dyn DrawContext,
+    layout: &FavoritesLayout,
+    favorites: &[StackKey],
+    id_to_key: &HashMap<String, ItemKey>,
+    mouse: [f32; 2],
+) {
+    let [mx, my] = mouse;
+    draw_bevel_panel(draw, layout.panel);
+    draw_inset_bar(draw, layout.header);
+
+    if let Some(r) = layout.prev_btn {
+        draw_small_button(draw, r, "<", true, rect_contains(r, mx, my));
+    }
+    if let Some(r) = layout.next_btn {
+        draw_small_button(draw, r, ">", true, rect_contains(r, mx, my));
+    }
+
+    let header_text = if layout.page_count > 1 {
+        format!("{}/{}", layout.page + 1, layout.page_count)
+    } else {
+        tr(host, "favorites.title", "Favorites")
+    };
+    let text_max_w = if layout.page_count > 1 {
+        (layout.header[2] - 28.0).max(12.0)
+    } else {
+        (layout.header[2] - 4.0).max(12.0)
+    };
+    draw_centered_clipped(
+        draw,
+        &header_text,
+        layout.header[0] + layout.header[2] / 2.0,
+        layout.header[1] + 3.0,
+        text_max_w,
+        0xFFFFE066,
+    );
+
+    for slot in &layout.slots {
+        draw_slot_frame(draw, slot.rect, false);
+        if let Some(key) = favorites.get(slot.index) {
+            let entry = ItemEntry::with_components(&key.id, 1, &key.components);
+            draw_item_entry(host, draw, id_to_key, &entry, slot.item_pos);
+            if rect_contains(slot.rect, mx, my) {
+                draw.fill(
+                    [slot.rect[0] + 1.0, slot.rect[1] + 1.0, slot.rect[2] - 2.0, slot.rect[3] - 2.0],
+                    HOVER_TINT,
+                );
+            }
+        }
+    }
+}
+
+/// Render hover tooltips for the left-hand Favourites Sidebar (`screen_render_post`).
+pub fn draw_favorites_tooltip(
+    host: &dyn ClientHost,
+    draw: &mut dyn DrawContext,
+    layout: &FavoritesLayout,
+    favorites: &[StackKey],
+    id_to_key: &HashMap<String, ItemKey>,
+    mouse: [f32; 2],
+) -> bool {
+    let [mx, my] = mouse;
+    let FavoritesHit::Slot(idx) = hit_test_favorites(layout, mx, my) else {
+        return false;
+    };
+    let Some(key) = favorites.get(idx) else {
+        return false;
+    };
+    let entry = ItemEntry::with_components(&key.id, 1, &key.components);
+    let hint = if host.setting_bool(CHEAT) == Some(true) {
+        tr(host, "favorites.cheat_hint", "L: Give stack | R: Give 1 | Favorite key: Remove")
+    } else {
+        tr(host, "favorites.hint", "L: Recipes | R: Uses | Favorite key: Remove")
+    };
+    let lines = item_tooltip_lines(host, id_to_key, &entry, Some(hint));
+    if !lines.is_empty() {
+        let _ = draw.gui_tooltip(&lines, mouse);
+        return true;
+    }
+    false
 }
 
 fn styled_text(content: impl Into<String>, color: &str, italic: bool) -> Text {
@@ -634,8 +812,72 @@ pub fn draw_recipe_tooltip(
         HitTarget::TreeButton { .. } => {
             vec![Text::literal(tr(host, "bom.open", "View Recipe Tree"))]
         }
+        HitTarget::ResolveButton { .. } => {
+            vec![Text::literal(tr(host, "bom.resolve.use", "Use this recipe in Recipe Tree"))]
+        }
+        HitTarget::ResolveRawButton => {
+            vec![Text::literal(tr(
+                host,
+                "bom.resolve.raw.tooltip",
+                "Treat as raw / base material (stop expanding)",
+            ))]
+        }
         HitTarget::DecorationTooltip(tip) => vec![Text::literal(tip)],
-        HitTarget::BomBack => vec![Text::literal(tr(host, "back", "Back (Backspace)"))],
+        HitTarget::BomBack => vec![Text::literal(tr(host, "back", "Back"))],
+        HitTarget::BomResetResolutions => {
+            vec![Text::literal(tr(host, "bom.reset", "Reset recipe choices"))]
+        }
+        HitTarget::BomIdealBatch => {
+            if let Some(bom) = &layout.bom {
+                vec![
+                    Text::literal(format!("{} (x{})", tr(host, "bom.ideal_batch", "Click for ideal batch (zero leftovers)"), bom.ideal_batch)),
+                ]
+            } else {
+                Vec::new()
+            }
+        }
+        HitTarget::BomTreeNode(idx) => {
+            if let Some(node) = layout.bom.as_ref().and_then(|b| b.tree_nodes.get(idx)) {
+                let mut lines = item_tooltip_lines(host, id_to_key, &node.item, None);
+                if node.collapsed {
+                    lines.push(styled_text(
+                        tr(host, "bom.node.collapsed", "Collapsed (R-Click to expand)"),
+                        "yellow",
+                        false,
+                    ));
+                } else if node.recipe_id.is_none() {
+                    lines.push(styled_text(
+                        tr(host, "bom.node.base", "Base / Raw material"),
+                        "gray",
+                        false,
+                    ));
+                } else if node.custom_resolved {
+                    lines.push(styled_text(
+                        tr(host, "bom.node.custom", "Custom recipe selected"),
+                        "gold",
+                        false,
+                    ));
+                }
+                if node.is_root {
+                    if node.alternative_count > 1 {
+                        lines.push(styled_text(
+                            tr(host, "bom.node.root_hint", "L-Click: Switch root recipe"),
+                            "aqua",
+                            false,
+                        ));
+                    }
+                } else if node.alternative_count > 0 {
+                    lines.push(styled_text(
+                        tr(host, "bom.node.hint", "L: Pick recipe | R: Fold | Shift+R: Base"),
+                        "aqua",
+                        false,
+                    ));
+                }
+                lines
+            } else {
+                Vec::new()
+            }
+        }
         HitTarget::BomItem(entry) => item_tooltip_lines(host, id_to_key, &entry, None),
         _ => Vec::new(),
     };
