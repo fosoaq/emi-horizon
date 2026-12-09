@@ -190,6 +190,34 @@ impl RecipeIndex {
         finalize_tabs(by_cat, None)
     }
 
+    /// Recipes that PRODUCE `fluid_id` (fluid containers, modded fluid machines, world interactions).
+    pub fn recipes_for_fluid(&self, fluid_id: &str) -> Vec<CategoryTab> {
+        let mut by_cat: BTreeMap<RecipeCategory, Vec<RecipeEntry>> = BTreeMap::new();
+        for recipe in &self.recipes {
+            if matches!(recipe.category, RecipeCategory::Tag) {
+                continue;
+            }
+            if recipe.matches_fluid_output(fluid_id) {
+                by_cat.entry(recipe.category.clone()).or_default().push(recipe.clone());
+            }
+        }
+        finalize_tabs(by_cat, None)
+    }
+
+    /// Recipes that USE `fluid_id` as a fluid input.
+    pub fn uses_for_fluid(&self, fluid_id: &str) -> Vec<CategoryTab> {
+        let mut by_cat: BTreeMap<RecipeCategory, Vec<RecipeEntry>> = BTreeMap::new();
+        for recipe in &self.recipes {
+            if matches!(recipe.category, RecipeCategory::Tag) {
+                continue;
+            }
+            if recipe.matches_fluid_input(fluid_id) {
+                by_cat.entry(recipe.category.clone()).or_default().push(recipe.clone());
+            }
+        }
+        finalize_tabs(by_cat, None)
+    }
+
     /// Look up all members of a specific tag (`EmiTagRecipe`).
     pub fn tag_recipes(&self, tag_name: &str) -> Vec<CategoryTab> {
         let Some(members) = self.tags.get(tag_name).filter(|m| !m.is_empty()) else {
@@ -320,6 +348,34 @@ fn finalize_tabs(
                                 .cmp(first_input_id(b))
                                 .then_with(|| first_output_id(a).cmp(first_output_id(b)))
                                 .then_with(|| a.id.cmp(&b.id))
+                        });
+                    }
+                    RecipeCategory::Fuel => {
+                        // Sort fuels descending by burn time (matching `EmiFuelRecipe`)
+                        recipes.sort_by(|a, b| {
+                            let ba = match &a.kind {
+                                RecipeKind::Fuel { burn_ticks, .. } => *burn_ticks,
+                                _ => 0,
+                            };
+                            let bb = match &b.kind {
+                                RecipeKind::Fuel { burn_ticks, .. } => *burn_ticks,
+                                _ => 0,
+                            };
+                            bb.cmp(&ba).then_with(|| a.id.cmp(&b.id))
+                        });
+                    }
+                    RecipeCategory::Composting => {
+                        // Sort compostables descending by compost chance
+                        recipes.sort_by(|a, b| {
+                            let ca = match &a.kind {
+                                RecipeKind::Composting { chance, .. } => (*chance * 1000.0) as u32,
+                                _ => 0,
+                            };
+                            let cb = match &b.kind {
+                                RecipeKind::Composting { chance, .. } => (*chance * 1000.0) as u32,
+                                _ => 0,
+                            };
+                            cb.cmp(&ca).then_with(|| a.id.cmp(&b.id))
                         });
                     }
                     _ => {

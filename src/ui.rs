@@ -6,13 +6,16 @@
 use std::collections::HashMap;
 
 use emi_core::bom::{can_craft_recipe, missing_slots, BomReport};
+use emi_core::creative_panel::{
+    hit_test_creative_panel, CreativePanelHit, CreativePanelLayout,
+};
 use emi_core::favorites::{hit_test_favorites, FavoritesHit, FavoritesLayout};
 use emi_core::layout::{
     hit_test, rect_contains, BomLayout, DecorationLayout, HitTarget, RecipeBlockLayout,
     RecipeScreenState, ScreenLayout, SlotLayout, TreeNodeLayout,
 };
-use emi_core::model::{format_mod_name, ItemEntry, StackKey};
-use mod_api::{ClientHost, DrawContext, ItemKey, Text};
+use emi_core::model::{format_mod_name, FluidEntry, ItemEntry, StackKey};
+use mod_api::{ClientHost, DrawContext, ItemKey, Stack, Text};
 
 use crate::recipes::{display_name, resolve_item_stack};
 use crate::{tr, CHEAT, MOD_NAME};
@@ -457,6 +460,16 @@ fn draw_recipe_block(
     }
 }
 
+fn draw_fluid_entry(draw: &mut dyn DrawContext, fluid: &FluidEntry, pos: [f32; 2]) {
+    draw.fluid(&fluid.id, pos, 16.0);
+    let label = fluid.format_amount();
+    if !label.is_empty() {
+        let tw = draw.text_width(&label);
+        let lx = (pos[0] + 16.0 - tw).max(pos[0]);
+        draw.text(&label, [lx, pos[1] + 9.0], 0xFFFFFFFF, true);
+    }
+}
+
 fn draw_slot(
     host: &dyn ClientHost,
     draw: &mut dyn DrawContext,
@@ -468,6 +481,17 @@ fn draw_slot(
 ) {
     let [mx, my] = mouse;
     draw_slot_frame(draw, slot.rect, slot.is_large);
+
+    if let Some(fluid) = &slot.fluid {
+        draw_fluid_entry(draw, fluid, slot.item_pos);
+        if rect_contains(slot.rect, mx, my) {
+            draw.fill(
+                [slot.rect[0] + 1.0, slot.rect[1] + 1.0, slot.rect[2] - 2.0, slot.rect[3] - 2.0],
+                HOVER_TINT,
+            );
+        }
+        return;
+    }
 
     if let Some(entry) = cycling_stack(&slot.stacks, cycle_tick) {
         draw_item_entry(host, draw, id_to_key, entry, slot.item_pos);
@@ -692,6 +716,94 @@ pub fn draw_favorites_tooltip(
     false
 }
 
+/// Render EMI's right-hand searchable item panel on `Screen::Creative`.
+pub fn draw_creative_panel(
+    host: &dyn ClientHost,
+    draw: &mut dyn DrawContext,
+    layout: &CreativePanelLayout,
+    shown: &[Stack],
+    ids: &HashMap<ItemKey, String>,
+    id_to_key: &HashMap<String, ItemKey>,
+    query: &str,
+    search_focused: bool,
+    mouse: [f32; 2],
+) {
+    let [mx, my] = mouse;
+    draw_bevel_panel(draw, layout.panel);
+    draw_inset_bar(draw, layout.header);
+    draw_small_button(draw, layout.prev_btn, "<", true, rect_contains(layout.prev_btn, mx, my));
+    draw_small_button(draw, layout.next_btn, ">", true, rect_contains(layout.next_btn, mx, my));
+
+    let page_text = format!("{}/{}", layout.page + 1, layout.page_count);
+    draw_centered_clipped(
+        draw,
+        &page_text,
+        layout.header[0] + layout.header[2] / 2.0,
+        layout.header[1] + 3.0,
+        (layout.header[2] - 28.0).max(12.0),
+        0xFFFFFFFF,
+    );
+
+    for slot in &layout.slots {
+        draw_slot_frame(draw, slot.rect, false);
+        if let Some(stack) = shown.get(slot.index) {
+            if let Some(id) = ids.get(&stack.item) {
+                let entry = ItemEntry::with_components(id, 1, &stack.components);
+                draw_item_entry(host, draw, id_to_key, &entry, slot.item_pos);
+                if rect_contains(slot.rect, mx, my) {
+                    draw.fill(
+                        [slot.rect[0] + 1.0, slot.rect[1] + 1.0, slot.rect[2] - 2.0, slot.rect[3] - 2.0],
+                        HOVER_TINT,
+                    );
+                }
+            }
+        }
+    }
+
+    // Search box at bottom of panel
+    let sb = layout.search_box;
+    let border = if search_focused { 0xFFFFFFFF } else { 0xFFA0A0A0 };
+    draw.fill([sb[0], sb[1], sb[2], 1.0], border);
+    draw.fill([sb[0], sb[1] + sb[3] - 1.0, sb[2], 1.0], border);
+    draw.fill([sb[0], sb[1], 1.0, sb[3]], border);
+    draw.fill([sb[0] + sb[2] - 1.0, sb[1], 1.0, sb[3]], border);
+    draw.fill([sb[0] + 1.0, sb[1] + 1.0, sb[2] - 2.0, sb[3] - 2.0], 0xFF000000);
+
+    let (text, color) = if query.is_empty() && !search_focused {
+        (tr(host, "search.placeholder", "Search..."), 0xFF808080)
+    } else if search_focused {
+        (format!("{query}_"), 0xFFFFFFFF)
+    } else {
+        (query.to_owned(), 0xFFE0E0E0)
+    };
+    draw_left_clipped(draw, &text, [sb[0] + 4.0, sb[1] + 4.0], sb[2] - 8.0, color, false);
+}
+
+/// Render hover tooltip for EMI's right-hand item panel on `Screen::Creative`.
+pub fn draw_creative_panel_tooltip(
+    host: &dyn ClientHost,
+    draw: &mut dyn DrawContext,
+    layout: &CreativePanelLayout,
+    shown: &[Stack],
+    ids: &HashMap<ItemKey, String>,
+    id_to_key: &HashMap<String, ItemKey>,
+    mouse: [f32; 2],
+) -> bool {
+    let [mx, my] = mouse;
+    let CreativePanelHit::Slot(idx) = hit_test_creative_panel(layout, mx, my) else {
+        return false;
+    };
+    let Some(stack) = shown.get(idx) else { return false };
+    let Some(id) = ids.get(&stack.item) else { return false };
+    let entry = ItemEntry::with_components(id, 1, &stack.components);
+    let lines = item_tooltip_lines(host, id_to_key, &entry, None);
+    if !lines.is_empty() {
+        let _ = draw.gui_tooltip(&lines, mouse);
+        return true;
+    }
+    false
+}
+
 fn styled_text(content: impl Into<String>, color: &str, italic: bool) -> Text {
     let mut style = mod_api::text::TextStyle::default();
     style.color = Some(color.into());
@@ -780,17 +892,43 @@ pub fn draw_recipe_tooltip(
                 Some(tr(host, "workstation.hint", "Click to view station recipes")),
             )
         }
-        HitTarget::RecipeSlot { stacks, .. } => {
+        HitTarget::RecipeSlot { stacks, chance, .. } => {
             if let Some(entry) = cycling_stack(&stacks, cycle_tick) {
                 let hint = if stacks.len() > 1 {
                     Some(format!("{} ({})", tr(host, "slot.hint", "L-Click: Recipes | R-Click: Uses"), stacks.len()))
                 } else {
                     None
                 };
-                item_tooltip_lines(host, id_to_key, entry, hint)
+                let mut lines = item_tooltip_lines(host, id_to_key, entry, hint);
+                if let Some(c) = chance {
+                    let pct = format!("{}%", (c * 100.0).round() as i32);
+                    lines.insert(1, styled_text(format!("{}: {pct}", tr(host, "loot.chance", "Chance")), "gold", false));
+                }
+                lines
             } else {
                 Vec::new()
             }
+        }
+        HitTarget::FluidSlot(fluid) => {
+            let mut lines = Vec::new();
+            let name = host.fluid_name(&fluid.id);
+            let title = if fluid.amount_mb > 0 {
+                format!("{} ({} mB)", if name.is_empty() { &fluid.id } else { &name }, fluid.amount_mb)
+            } else if name.is_empty() {
+                fluid.id.clone()
+            } else {
+                name
+            };
+            lines.push(Text::literal(title));
+            lines.push(styled_text(
+                tr(host, "slot.hint", "L-Click: Recipes | R-Click: Uses"),
+                "gray",
+                false,
+            ));
+            if host.setting_bool(MOD_NAME) != Some(false) {
+                lines.push(styled_text(format_mod_name(fluid.namespace()), "blue", true));
+            }
+            lines
         }
         HitTarget::FillButton { recipe_index, .. } => {
             let can_craft = state

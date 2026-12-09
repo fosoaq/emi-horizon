@@ -89,8 +89,46 @@ impl StackKey {
     }
 }
 
+/// A fluid stack identity + amount in millibuckets (`1000 mB = 1 bucket`).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct FluidEntry {
+    pub id: String,
+    pub amount_mb: u32,
+}
+
+impl FluidEntry {
+    pub fn new(id: impl Into<String>, amount_mb: u32) -> Self {
+        Self { id: id.into(), amount_mb }
+    }
+
+    pub fn namespace(&self) -> &str {
+        self.id.split(':').next().unwrap_or("minecraft")
+    }
+
+    /// Compact slot/tooltip amount label matching EMI (`1000` -> `"1B"`, `500` -> `"500mB"`).
+    pub fn format_amount(&self) -> String {
+        if self.amount_mb == 0 {
+            String::new()
+        } else if self.amount_mb % 1000 == 0 {
+            format!("{}B", self.amount_mb / 1000)
+        } else if self.amount_mb > 1000 && self.amount_mb % 100 == 0 {
+            format!("{}.{}B", self.amount_mb / 1000, (self.amount_mb % 1000) / 100)
+        } else {
+            format!("{}mB", self.amount_mb)
+        }
+    }
+}
+
+/// One possible item drop from a loot table (block drop, mob drop, or chest loot).
+#[derive(Clone, Debug, PartialEq)]
+pub struct LootDrop {
+    pub item: ItemEntry,
+    /// Optional drop probability in `0.0..=1.0` (e.g. `0.25` for 25%).
+    pub chance: Option<f32>,
+}
+
 /// Recipe categories ordered identically to EMI's `VanillaPlugin` (crafting first, then cooking,
-/// stonecutting, smithing, brewing, modded categories, and tags last).
+/// stonecutting, smithing, brewing, world interaction, composting, fuel, loot, modded, and tags).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum RecipeCategory {
     Crafting,
@@ -101,6 +139,12 @@ pub enum RecipeCategory {
     Stonecutting,
     Smithing,
     Brewing,
+    WorldInteraction,
+    Composting,
+    Fuel,
+    BlockDrops,
+    MobDrops,
+    ChestLoot,
     Modded {
         kind: String,
         icon: String,
@@ -121,8 +165,14 @@ impl RecipeCategory {
             Self::Stonecutting => 5,
             Self::Smithing => 6,
             Self::Brewing => 7,
-            Self::Modded { .. } => 8,
-            Self::Tag => 9,
+            Self::WorldInteraction => 8,
+            Self::Composting => 9,
+            Self::Fuel => 10,
+            Self::BlockDrops => 11,
+            Self::MobDrops => 12,
+            Self::ChestLoot => 13,
+            Self::Modded { .. } => 14,
+            Self::Tag => 15,
         }
     }
 
@@ -137,6 +187,12 @@ impl RecipeCategory {
             Self::Stonecutting => "minecraft:stonecutting",
             Self::Smithing => "minecraft:smithing",
             Self::Brewing => "minecraft:brewing",
+            Self::WorldInteraction => "emi:world_interaction",
+            Self::Composting => "emi:composting",
+            Self::Fuel => "emi:fuel",
+            Self::BlockDrops => "emi:block_drops",
+            Self::MobDrops => "emi:mob_drops",
+            Self::ChestLoot => "emi:chest_loot",
             Self::Modded { kind, .. } => kind.as_str(),
             Self::Tag => "emi:tag",
         }
@@ -153,6 +209,12 @@ impl RecipeCategory {
             Self::Stonecutting => "minecraft:stonecutter",
             Self::Smithing => "minecraft:smithing_table",
             Self::Brewing => "minecraft:brewing_stand",
+            Self::WorldInteraction => "minecraft:water_bucket",
+            Self::Composting => "minecraft:composter",
+            Self::Fuel => "minecraft:coal",
+            Self::BlockDrops => "minecraft:iron_pickaxe",
+            Self::MobDrops => "minecraft:iron_sword",
+            Self::ChestLoot => "minecraft:chest",
             Self::Modded { icon, .. } => icon.as_str(),
             Self::Tag => "minecraft:name_tag",
         }
@@ -169,8 +231,16 @@ impl RecipeCategory {
             Self::Stonecutting => vec!["minecraft:stonecutter".into()],
             Self::Smithing => vec!["minecraft:smithing_table".into()],
             Self::Brewing => vec!["minecraft:brewing_stand".into()],
+            Self::Composting => vec!["minecraft:composter".into()],
+            Self::Fuel => vec![
+                "minecraft:furnace".into(),
+                "minecraft:blast_furnace".into(),
+                "minecraft:smoker".into(),
+            ],
+            Self::WorldInteraction | Self::BlockDrops | Self::MobDrops | Self::ChestLoot | Self::Tag => {
+                Vec::new()
+            }
             Self::Modded { icon, .. } => vec![icon.clone()],
-            Self::Tag => Vec::new(),
         }
     }
 
@@ -185,6 +255,12 @@ impl RecipeCategory {
             Self::Stonecutting => ("emi.category.stonecutting", "Stonecutting".into()),
             Self::Smithing => ("emi.category.smithing", "Smithing".into()),
             Self::Brewing => ("emi.category.brewing", "Brewing".into()),
+            Self::WorldInteraction => ("emi.category.world_interaction", "World Interaction".into()),
+            Self::Composting => ("emi.category.composting", "Composting".into()),
+            Self::Fuel => ("emi.category.fuel", "Fuel".into()),
+            Self::BlockDrops => ("emi.category.block_drops", "Block Drops".into()),
+            Self::MobDrops => ("emi.category.mob_drops", "Mob Drops".into()),
+            Self::ChestLoot => ("emi.category.chest_loot", "Chest Loot".into()),
             Self::Modded { name, .. } => ("", name.clone()),
             Self::Tag => ("emi.category.tag", "Tag".into()),
         }
@@ -255,12 +331,40 @@ pub enum RecipeKind {
         reagent: Vec<ItemEntry>,
         output: ItemEntry,
     },
-    /// Modded / unknown recipe type laid out as a compact grid -> outputs.
+    /// World interaction / fluid container recipe (`EmiWorldInteractionRecipe`).
+    WorldInteraction {
+        left_items: Vec<ItemEntry>,
+        left_fluid: Option<FluidEntry>,
+        right_items: Vec<ItemEntry>,
+        right_fluid: Option<FluidEntry>,
+        output_item: Option<ItemEntry>,
+        output_fluid: Option<FluidEntry>,
+        note: String,
+    },
+    /// Composter recipe (`EmiCompostingRecipe`): input item -> bone meal with chance `0.0..=1.0`.
+    Composting {
+        input: ItemEntry,
+        chance: f32,
+    },
+    /// Furnace fuel entry (`EmiFuelRecipe`): item + burn duration in game ticks.
+    Fuel {
+        item: ItemEntry,
+        burn_ticks: u32,
+    },
+    /// Loot table view (Block Drops, Mob Drops, Chest Loot).
+    Loot {
+        source_label: String,
+        source_icon: ItemEntry,
+        drops: Vec<LootDrop>,
+    },
+    /// Modded / unknown recipe type laid out as a compact grid (+ optional fluid tanks) -> outputs.
     Generic {
         width: usize,
         height: usize,
         inputs: Vec<Vec<ItemEntry>>,
+        fluid_inputs: Vec<FluidEntry>,
         outputs: Vec<ItemEntry>,
+        fluid_outputs: Vec<FluidEntry>,
         note: String,
     },
     /// Tag membership view (`EmiTagRecipe`): tag name and member stacks (no crafting arrow).
@@ -296,6 +400,25 @@ impl RecipeEntry {
                     .collect()
             }
             RecipeKind::Brewing { bottle, reagent, .. } => vec![bottle.as_slice(), reagent.as_slice()],
+            RecipeKind::WorldInteraction { left_items, right_items, .. } => {
+                let mut out = Vec::new();
+                if !left_items.is_empty() {
+                    out.push(left_items.as_slice());
+                }
+                if !right_items.is_empty() {
+                    out.push(right_items.as_slice());
+                }
+                out
+            }
+            RecipeKind::Composting { input, .. } => vec![std::slice::from_ref(input)],
+            RecipeKind::Fuel { item, .. } => vec![std::slice::from_ref(item)],
+            RecipeKind::Loot { source_icon, .. } => {
+                if matches!(self.category, RecipeCategory::BlockDrops) {
+                    vec![std::slice::from_ref(source_icon)]
+                } else {
+                    Vec::new()
+                }
+            }
             RecipeKind::Generic { inputs, .. } => inputs.iter().map(Vec::as_slice).filter(|s| !s.is_empty()).collect(),
             RecipeKind::Tag { .. } => Vec::new(),
         }
@@ -309,9 +432,39 @@ impl RecipeEntry {
             | RecipeKind::Stonecutting { output, .. }
             | RecipeKind::Smithing { output, .. }
             | RecipeKind::Brewing { output, .. } => vec![output],
+            RecipeKind::WorldInteraction { output_item, .. } => output_item.iter().collect(),
+            RecipeKind::Composting { .. } | RecipeKind::Fuel { .. } | RecipeKind::Tag { .. } => Vec::new(),
+            RecipeKind::Loot { drops, .. } => drops.iter().map(|d| &d.item).collect(),
             RecipeKind::Generic { outputs, .. } => outputs.iter().collect(),
-            RecipeKind::Tag { .. } => Vec::new(),
         }
+    }
+
+    /// Every fluid input consumed by this recipe.
+    pub fn fluid_inputs(&self) -> Vec<&FluidEntry> {
+        match &self.kind {
+            RecipeKind::WorldInteraction { left_fluid, right_fluid, .. } => {
+                left_fluid.iter().chain(right_fluid.iter()).collect()
+            }
+            RecipeKind::Generic { fluid_inputs, .. } => fluid_inputs.iter().collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Every fluid output produced by this recipe.
+    pub fn fluid_outputs(&self) -> Vec<&FluidEntry> {
+        match &self.kind {
+            RecipeKind::WorldInteraction { output_fluid, .. } => output_fluid.iter().collect(),
+            RecipeKind::Generic { fluid_outputs, .. } => fluid_outputs.iter().collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    pub fn matches_fluid_input(&self, fluid_id: &str) -> bool {
+        self.fluid_inputs().into_iter().any(|f| f.id == fluid_id)
+    }
+
+    pub fn matches_fluid_output(&self, fluid_id: &str) -> bool {
+        self.fluid_outputs().into_iter().any(|f| f.id == fluid_id)
     }
 
     pub fn primary_output(&self) -> Option<&ItemEntry> {
@@ -319,6 +472,9 @@ impl RecipeEntry {
     }
 
     pub fn matches_output(&self, picked: &ItemEntry) -> bool {
+        if matches!(self.kind, RecipeKind::Composting { .. }) && picked.id == "minecraft:bone_meal" && picked.components.is_empty() {
+            return true;
+        }
         self.outputs().into_iter().any(|out| out.matches(picked))
     }
 
@@ -345,10 +501,21 @@ impl RecipeEntry {
             RecipeKind::Stonecutting { .. } => 76.0,
             RecipeKind::Smithing { .. } => 112.0,
             RecipeKind::Brewing { .. } => 96.0,
-            RecipeKind::Generic { width, outputs, .. } => {
-                let in_w = (*width).clamp(1, 3) as f32 * 18.0;
-                let out_w = outputs.len().clamp(1, 4) as f32 * 18.0;
-                in_w + 30.0 + out_w
+            RecipeKind::WorldInteraction { output_item, output_fluid, .. } => {
+                let out_n = usize::from(output_item.is_some()) + usize::from(output_fluid.is_some());
+                84.0 + out_n.max(1) as f32 * 18.0
+            }
+            RecipeKind::Composting { .. } => 104.0,
+            RecipeKind::Fuel { .. } => 128.0,
+            RecipeKind::Loot { drops, .. } => {
+                let cols = drops.len().clamp(1, 7) as f32;
+                (cols * 18.0).max(126.0)
+            }
+            RecipeKind::Generic { width, fluid_inputs, outputs, fluid_outputs, .. } => {
+                let in_w = (*width).clamp(1, 3) as f32 * 18.0
+                    + if fluid_inputs.is_empty() { 0.0 } else { fluid_inputs.len().min(2) as f32 * 18.0 + 2.0 };
+                let out_count = (outputs.len().min(4) + fluid_outputs.len().min(2)).max(1);
+                in_w + 30.0 + out_count as f32 * 18.0
             }
             RecipeKind::Tag { members, .. } => {
                 let cols = members.len().clamp(1, 8) as f32;
@@ -365,6 +532,13 @@ impl RecipeEntry {
             RecipeKind::Stonecutting { .. } => 18.0,
             RecipeKind::Smithing { note, .. } => if note.is_empty() { 18.0 } else { 29.0 },
             RecipeKind::Brewing { .. } => 36.0,
+            RecipeKind::WorldInteraction { note, .. } => if note.is_empty() { 20.0 } else { 31.0 },
+            RecipeKind::Composting { .. } => 20.0,
+            RecipeKind::Fuel { .. } => 20.0,
+            RecipeKind::Loot { drops, .. } => {
+                let rows = drops.len().min(21).div_ceil(7).max(1) as f32;
+                20.0 + rows * 18.0
+            }
             RecipeKind::Generic { height, note, .. } => {
                 let base = ((*height).clamp(1, 3) as f32 * 18.0).max(26.0);
                 if note.is_empty() { base } else { base + 11.0 }

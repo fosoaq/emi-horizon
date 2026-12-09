@@ -1180,4 +1180,281 @@ fn station_transfer_planner_furnace_stonecutter_smithing_and_brewing() {
     assert!(furnace_layout.recipes[0].fill_button.is_some());
 }
 
+// =========================================================================
+// PARITY CLAIM 12: Fluids, Fluid Containers & Modded Fluid Machine Recipes
+// Ref: dev.emi.emi.api.stack.FluidEmiStack + EmiWorldInteractionRecipe
+// =========================================================================
+
+#[test]
+fn fluid_slots_containers_and_modded_fluid_machine_lookups() {
+    use emi_core::model::FluidEntry;
+
+    assert_eq!(FluidEntry::new("minecraft:water", 1000).format_amount(), "1B");
+    assert_eq!(FluidEntry::new("minecraft:water", 500).format_amount(), "500mB");
+    assert_eq!(FluidEntry::new("minecraft:water", 1500).format_amount(), "1.5B");
+    assert_eq!(FluidEntry::new("minecraft:lava", 0).format_amount(), "");
+
+    let recipes = vec![
+        RecipeEntry {
+            id: "emi:fluid_fill/minecraft:water".into(),
+            category: RecipeCategory::WorldInteraction,
+            kind: RecipeKind::WorldInteraction {
+                left_items: vec![ItemEntry::plain("minecraft:bucket")],
+                left_fluid: None,
+                right_items: Vec::new(),
+                right_fluid: Some(FluidEntry::new("minecraft:water", 1000)),
+                output_item: Some(ItemEntry::plain("minecraft:water_bucket")),
+                output_fluid: None,
+                note: String::new(),
+            },
+            transferable: false,
+            supports_tree: false,
+        },
+        RecipeEntry {
+            id: "emi:fluid_empty/minecraft:water".into(),
+            category: RecipeCategory::WorldInteraction,
+            kind: RecipeKind::WorldInteraction {
+                left_items: vec![ItemEntry::plain("minecraft:water_bucket")],
+                left_fluid: None,
+                right_items: Vec::new(),
+                right_fluid: None,
+                output_item: Some(ItemEntry::plain("minecraft:bucket")),
+                output_fluid: Some(FluidEntry::new("minecraft:water", 1000)),
+                note: String::new(),
+            },
+            transferable: false,
+            supports_tree: false,
+        },
+        RecipeEntry {
+            id: "mod:wash_cobble".into(),
+            category: RecipeCategory::Modded {
+                kind: "mod:washer".into(),
+                icon: "minecraft:cauldron".into(),
+                name: "Mod Washer".into(),
+            },
+            kind: RecipeKind::Generic {
+                width: 1,
+                height: 1,
+                inputs: vec![vec![ItemEntry::plain("minecraft:cobblestone")]],
+                fluid_inputs: vec![FluidEntry::new("minecraft:water", 250)],
+                outputs: vec![ItemEntry::plain("minecraft:gravel")],
+                fluid_outputs: vec![FluidEntry::new("minecraft:lava", 100)],
+                note: String::new(),
+            },
+            transferable: false,
+            supports_tree: false,
+        },
+    ];
+    let index = RecipeIndex::new(recipes, BTreeMap::new());
+
+    // Fluid lookups: recipes producing water vs recipes consuming water
+    let water_prod = index.recipes_for_fluid("minecraft:water");
+    assert_eq!(water_prod.len(), 1);
+    assert_eq!(water_prod[0].recipes[0].id, "emi:fluid_empty/minecraft:water");
+
+    let water_uses = index.uses_for_fluid("minecraft:water");
+    assert_eq!(water_uses.len(), 2); // WorldInteraction + Modded Washer
+    assert_eq!(water_uses[0].category, RecipeCategory::WorldInteraction);
+    assert!(matches!(water_uses[1].category, RecipeCategory::Modded { .. }));
+
+    // Clicking a fluid slot in layout hit-tests as HitTarget::FluidSlot
+    let state = RecipeScreenState::recipes(water_uses).unwrap();
+    let layout = compute_layout(&state, 640.0, 360.0, Some(460.0), None);
+    let fl_slot = layout.recipes[0].slots.iter().find(|s| s.fluid.is_some()).expect("fluid slot");
+    assert_eq!(
+        hit_test(&layout, fl_slot.rect[0] + 4.0, fl_slot.rect[1] + 4.0),
+        HitTarget::FluidSlot(FluidEntry::new("minecraft:water", 1000))
+    );
+}
+
+// =========================================================================
+// PARITY CLAIM 13: Fuel, Composting & Loot Tables (Block/Mob/Chest)
+// Ref: dev.emi.emi.recipe.EmiFuelRecipe + EmiCompostingRecipe + Loot
+// =========================================================================
+
+#[test]
+fn fuel_and_composting_sorting_and_layout_match_emi() {
+    let recipes = vec![
+        RecipeEntry {
+            id: "emi:fuel/stick".into(),
+            category: RecipeCategory::Fuel,
+            kind: RecipeKind::Fuel { item: ItemEntry::plain("minecraft:stick"), burn_ticks: 100 },
+            transferable: false,
+            supports_tree: false,
+        },
+        RecipeEntry {
+            id: "emi:fuel/coal".into(),
+            category: RecipeCategory::Fuel,
+            kind: RecipeKind::Fuel { item: ItemEntry::plain("minecraft:coal"), burn_ticks: 1600 },
+            transferable: false,
+            supports_tree: false,
+        },
+        RecipeEntry {
+            id: "emi:composting/seeds".into(),
+            category: RecipeCategory::Composting,
+            kind: RecipeKind::Composting { input: ItemEntry::plain("minecraft:wheat_seeds"), chance: 0.3 },
+            transferable: false,
+            supports_tree: false,
+        },
+        RecipeEntry {
+            id: "emi:composting/cake".into(),
+            category: RecipeCategory::Composting,
+            kind: RecipeKind::Composting { input: ItemEntry::plain("minecraft:cake"), chance: 1.0 },
+            transferable: false,
+            supports_tree: false,
+        },
+    ];
+    let index = RecipeIndex::new(recipes, BTreeMap::new());
+
+    // Fuels sorted descending by burn time (Coal 1600 before Stick 100)
+    let furnace_ws = index.recipes_for_workstation("minecraft:furnace");
+    let fuel_tab = furnace_ws.iter().find(|t| t.category == RecipeCategory::Fuel).unwrap();
+    assert_eq!(fuel_tab.recipes[0].id, "emi:fuel/coal");
+    assert_eq!(fuel_tab.recipes[1].id, "emi:fuel/stick");
+
+    // Bone Meal recipes include Composting sorted descending by chance (Cake 100% before Seeds 30%)
+    let bm = index.recipes_for(&ItemEntry::plain("minecraft:bone_meal"));
+    let comp_tab = bm.iter().find(|t| t.category == RecipeCategory::Composting).unwrap();
+    assert_eq!(comp_tab.recipes[0].id, "emi:composting/cake");
+    assert_eq!(comp_tab.recipes[1].id, "emi:composting/seeds");
+}
+
+#[test]
+fn loot_table_json_parser_extracts_blocks_mobs_and_chests() {
+    use emi_core::loot::parse_loot_table_json;
+
+    let block_json = r#"{
+        "type": "minecraft:block",
+        "pools": [{"rolls": 1, "entries": [
+            {"type": "minecraft:alternatives", "children": [
+                {"type": "minecraft:item", "name": "minecraft:diamond_ore"},
+                {"type": "minecraft:item", "name": "minecraft:diamond"}
+            ]}
+        ]}]
+    }"#;
+    let parsed_block = parse_loot_table_json("minecraft:blocks/diamond_ore", block_json).unwrap();
+    assert_eq!(parsed_block.category, RecipeCategory::BlockDrops);
+    assert_eq!(parsed_block.source_icon.id, "minecraft:diamond_ore");
+    assert_eq!(parsed_block.drops.len(), 2);
+    assert_eq!(parsed_block.drops[1].item.id, "minecraft:diamond");
+
+    let mob_json = r#"{
+        "type": "minecraft:entity",
+        "pools": [{"rolls": 1, "entries": [
+            {"type": "minecraft:item", "name": "minecraft:rotten_flesh"},
+            {"type": "minecraft:item", "name": "minecraft:iron_ingot", "conditions": [{"condition": "minecraft:random_chance", "chance": 0.025}]}
+        ]}]
+    }"#;
+    let parsed_mob = parse_loot_table_json("minecraft:entities/zombie", mob_json).unwrap();
+    assert_eq!(parsed_mob.category, RecipeCategory::MobDrops);
+    assert_eq!(parsed_mob.source_icon.id, "minecraft:zombie_spawn_egg");
+    assert_eq!(parsed_mob.drops[1].chance, Some(0.025));
+
+    let chest_json = r#"{
+        "type": "minecraft:chest",
+        "pools": [{"rolls": 3, "entries": [{"type": "minecraft:item", "name": "minecraft:saddle"}]}]
+    }"#;
+    let parsed_chest = parse_loot_table_json("minecraft:chests/simple_dungeon", chest_json).unwrap();
+    assert_eq!(parsed_chest.category, RecipeCategory::ChestLoot);
+    assert_eq!(parsed_chest.source_label, "Simple Dungeon");
+    assert_eq!(parsed_chest.drops[0].item.id, "minecraft:saddle");
+}
+
+// =========================================================================
+// PARITY CLAIM 14: Creative Mode Right-Hand Searchable Item Panel
+// =========================================================================
+
+#[test]
+fn creative_right_panel_layout_pagination_and_hit_testing() {
+    use emi_core::creative_panel::{
+        compute_creative_panel_layout, hit_test_creative_panel, CreativePanelHit,
+    };
+
+    let creative_rect = [221.0, 90.0, 198.0, 180.0];
+    let cl = compute_creative_panel_layout(500, 0, 640.0, 360.0, creative_rect).unwrap();
+    assert!(cl.panel[0] >= creative_rect[0] + creative_rect[2] + 8.0);
+    assert!(cl.panel[0] + cl.panel[2] <= 640.0 - 4.0);
+    assert!(cl.columns >= 8);
+    assert!(cl.page_count >= 2);
+    assert_eq!(
+        hit_test_creative_panel(&cl, cl.prev_btn[0] + 2.0, cl.prev_btn[1] + 2.0),
+        CreativePanelHit::PrevPage
+    );
+    assert_eq!(
+        hit_test_creative_panel(&cl, cl.next_btn[0] + 2.0, cl.next_btn[1] + 2.0),
+        CreativePanelHit::NextPage
+    );
+    assert_eq!(
+        hit_test_creative_panel(&cl, cl.search_box[0] + 8.0, cl.search_box[1] + 4.0),
+        CreativePanelHit::SearchBox
+    );
+    let s0 = &cl.slots[0];
+    assert_eq!(
+        hit_test_creative_panel(&cl, s0.rect[0] + 4.0, s0.rect[1] + 4.0),
+        CreativePanelHit::Slot(0)
+    );
+    assert_eq!(hit_test_creative_panel(&cl, 100.0, 100.0), CreativePanelHit::Outside);
+}
+
+// =========================================================================
+// PARITY CLAIM 15: Multi-Language Translation Coverage (12 Languages)
+// =========================================================================
+
+#[test]
+fn all_translation_files_are_valid_and_match_english_keys() {
+    use std::collections::BTreeSet;
+    use std::path::PathBuf;
+
+    let lang_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/emi/lang");
+    let parse_keys = |text: &str| -> BTreeSet<String> {
+        let mut keys = BTreeSet::new();
+        for line in text.lines() {
+            let t = line.trim();
+            if let Some(rest) = t.strip_prefix('"') {
+                if let Some(end) = rest.find("\":") {
+                    let key = &rest[..end];
+                    let val = rest[end + 2..].trim().trim_end_matches(',');
+                    assert!(
+                        val.starts_with('"') && val.ends_with('"') && val.len() > 2,
+                        "empty or malformed value for key {key}: {val}"
+                    );
+                    keys.insert(key.to_owned());
+                }
+            }
+        }
+        keys
+    };
+
+    let en_text = std::fs::read_to_string(lang_dir.join("en_us.json")).expect("en_us.json");
+    let en_keys = parse_keys(&en_text);
+    assert!(en_keys.len() >= 55, "expected at least 55 lang keys, found {}", en_keys.len());
+
+    let expected_langs = [
+        "en_us.json",
+        "ru_ru.json",
+        "de_de.json",
+        "fr_fr.json",
+        "es_es.json",
+        "pt_br.json",
+        "zh_cn.json",
+        "ja_jp.json",
+        "ko_kr.json",
+        "uk_ua.json",
+        "pl_pl.json",
+        "it_it.json",
+    ];
+    for file in expected_langs {
+        let text = std::fs::read_to_string(lang_dir.join(file))
+            .unwrap_or_else(|e| panic!("missing {file}: {e}"));
+        let keys = parse_keys(&text);
+        let missing: Vec<_> = en_keys.difference(&keys).collect();
+        let extra: Vec<_> = keys.difference(&en_keys).collect();
+        assert!(
+            missing.is_empty() && extra.is_empty(),
+            "{file} mismatch: missing={missing:?}, extra={extra:?}"
+        );
+    }
+}
+
+
 

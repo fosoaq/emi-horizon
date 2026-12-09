@@ -4,7 +4,7 @@
 //! (https://github.com/emilyploszaj/emi, MIT).
 
 use crate::bom::{BomReport, TreeNode, TreeResolutions};
-use crate::model::{CategoryTab, ItemEntry, RecipeEntry, RecipeKind, StackKey};
+use crate::model::{CategoryTab, FluidEntry, ItemEntry, RecipeEntry, RecipeKind, StackKey};
 use crate::transfer::StationMenu;
 
 pub const MIN_WIDTH: f32 = 176.0;
@@ -165,6 +165,36 @@ pub struct SlotLayout {
     /// Index into `recipe.input_slots()` if `!is_output` and non-empty.
     pub input_index: Option<usize>,
     pub stacks: Vec<ItemEntry>,
+    /// Present when this slot renders a fluid tank instead of an item stack.
+    pub fluid: Option<FluidEntry>,
+    /// Optional drop/output chance in `0.0..=1.0` shown in tooltips.
+    pub chance: Option<f32>,
+}
+
+impl SlotLayout {
+    fn item_slot(
+        rect: [f32; 4],
+        item_pos: [f32; 2],
+        is_output: bool,
+        is_large: bool,
+        input_index: Option<usize>,
+        stacks: Vec<ItemEntry>,
+    ) -> Self {
+        Self { rect, item_pos, is_output, is_large, input_index, stacks, fluid: None, chance: None }
+    }
+
+    fn fluid_slot(rect: [f32; 4], is_output: bool, fluid: FluidEntry) -> Self {
+        Self {
+            rect,
+            item_pos: [rect[0] + 1.0, rect[1] + 1.0],
+            is_output,
+            is_large: false,
+            input_index: None,
+            stacks: Vec::new(),
+            fluid: Some(fluid),
+            chance: None,
+        }
+    }
 }
 
 /// Arrow/flame/shapeless decorative widget inside a recipe block.
@@ -609,14 +639,14 @@ fn layout_recipe_block(
                 } else {
                     None
                 };
-                slots.push(SlotLayout {
-                    rect: [sx, sy, SLOT_SIZE, SLOT_SIZE],
-                    item_pos: [sx + 1.0, sy + 1.0],
-                    is_output: false,
-                    is_large: false,
+                slots.push(SlotLayout::item_slot(
+                    [sx, sy, SLOT_SIZE, SLOT_SIZE],
+                    [sx + 1.0, sy + 1.0],
+                    false,
+                    false,
                     input_index,
-                    stacks: grid[i].clone(),
-                });
+                    grid[i].clone(),
+                ));
             }
             decorations.push(DecorationLayout::Arrow {
                 rect: [ox + 60.0, oy + 19.0, 24.0, 16.0],
@@ -627,14 +657,14 @@ fn layout_recipe_block(
                     rect: [ox + 96.0, oy + 1.0, 10.0, 9.0],
                 });
             }
-            slots.push(SlotLayout {
-                rect: [ox + 92.0, oy + 14.0, LARGE_SLOT_SIZE, LARGE_SLOT_SIZE],
-                item_pos: [ox + 97.0, oy + 19.0],
-                is_output: true,
-                is_large: true,
-                input_index: None,
-                stacks: vec![output.clone()],
-            });
+            slots.push(SlotLayout::item_slot(
+                [ox + 92.0, oy + 14.0, LARGE_SLOT_SIZE, LARGE_SLOT_SIZE],
+                [ox + 97.0, oy + 19.0],
+                true,
+                true,
+                None,
+                vec![output.clone()],
+            ));
             if !note.is_empty() {
                 decorations.push(DecorationLayout::Text {
                     pos: [ox, oy + 56.0],
@@ -647,14 +677,14 @@ fn layout_recipe_block(
         }
         RecipeKind::Cooking { input, output, ticks, experience, infini_burn } => {
             // Exact `EmiCookingRecipe` geometry: input (0, 4), flame (2, 24), arrow (24, 5), XP (26, 28), output (56, 0).
-            slots.push(SlotLayout {
-                rect: [ox, oy + 4.0, SLOT_SIZE, SLOT_SIZE],
-                item_pos: [ox + 1.0, oy + 5.0],
-                is_output: false,
-                is_large: false,
-                input_index: Some(0),
-                stacks: input.clone(),
-            });
+            slots.push(SlotLayout::item_slot(
+                [ox, oy + 4.0, SLOT_SIZE, SLOT_SIZE],
+                [ox + 1.0, oy + 5.0],
+                false,
+                false,
+                Some(0),
+                input.clone(),
+            ));
             decorations.push(DecorationLayout::Flame {
                 rect: [ox + 2.0, oy + 24.0, 14.0, 14.0],
                 infini_burn: *infini_burn,
@@ -676,39 +706,39 @@ fn layout_recipe_block(
                     color: 0xFF404040,
                 });
             }
-            slots.push(SlotLayout {
-                rect: [ox + 56.0, oy, LARGE_SLOT_SIZE, LARGE_SLOT_SIZE],
-                item_pos: [ox + 61.0, oy + 5.0],
-                is_output: true,
-                is_large: true,
-                input_index: None,
-                stacks: vec![output.clone()],
-            });
+            slots.push(SlotLayout::item_slot(
+                [ox + 56.0, oy, LARGE_SLOT_SIZE, LARGE_SLOT_SIZE],
+                [ox + 61.0, oy + 5.0],
+                true,
+                true,
+                None,
+                vec![output.clone()],
+            ));
             action_x = ox + 86.0;
             action_y = oy + 6.0;
         }
         RecipeKind::Stonecutting { input, output } => {
             // Exact `EmiStonecuttingRecipe` geometry: input (0, 0), arrow (26, 1), output (58, 0).
-            slots.push(SlotLayout {
-                rect: [ox, oy, SLOT_SIZE, SLOT_SIZE],
-                item_pos: [ox + 1.0, oy + 1.0],
-                is_output: false,
-                is_large: false,
-                input_index: Some(0),
-                stacks: input.clone(),
-            });
+            slots.push(SlotLayout::item_slot(
+                [ox, oy, SLOT_SIZE, SLOT_SIZE],
+                [ox + 1.0, oy + 1.0],
+                false,
+                false,
+                Some(0),
+                input.clone(),
+            ));
             decorations.push(DecorationLayout::Arrow {
                 rect: [ox + 26.0, oy + 1.0, 24.0, 16.0],
                 tooltip: None,
             });
-            slots.push(SlotLayout {
-                rect: [ox + 58.0, oy, SLOT_SIZE, SLOT_SIZE],
-                item_pos: [ox + 59.0, oy + 1.0],
-                is_output: true,
-                is_large: false,
-                input_index: None,
-                stacks: vec![output.clone()],
-            });
+            slots.push(SlotLayout::item_slot(
+                [ox + 58.0, oy, SLOT_SIZE, SLOT_SIZE],
+                [ox + 59.0, oy + 1.0],
+                true,
+                false,
+                None,
+                vec![output.clone()],
+            ));
             action_x = ox + 80.0;
             action_y = oy + 3.0;
         }
@@ -724,27 +754,27 @@ fn layout_recipe_block(
                 } else {
                     None
                 };
-                slots.push(SlotLayout {
-                    rect: [sx, oy, SLOT_SIZE, SLOT_SIZE],
-                    item_pos: [sx + 1.0, oy + 1.0],
-                    is_output: false,
-                    is_large: false,
+                slots.push(SlotLayout::item_slot(
+                    [sx, oy, SLOT_SIZE, SLOT_SIZE],
+                    [sx + 1.0, oy + 1.0],
+                    false,
+                    false,
                     input_index,
-                    stacks: slot_stacks.clone(),
-                });
+                    slot_stacks.clone(),
+                ));
             }
             decorations.push(DecorationLayout::Arrow {
                 rect: [ox + 62.0, oy + 1.0, 24.0, 16.0],
                 tooltip: None,
             });
-            slots.push(SlotLayout {
-                rect: [ox + 94.0, oy, SLOT_SIZE, SLOT_SIZE],
-                item_pos: [ox + 95.0, oy + 1.0],
-                is_output: true,
-                is_large: false,
-                input_index: None,
-                stacks: vec![output.clone()],
-            });
+            slots.push(SlotLayout::item_slot(
+                [ox + 94.0, oy, SLOT_SIZE, SLOT_SIZE],
+                [ox + 95.0, oy + 1.0],
+                true,
+                false,
+                None,
+                vec![output.clone()],
+            ));
             if !note.is_empty() {
                 decorations.push(DecorationLayout::Text {
                     pos: [ox, oy + 20.0],
@@ -757,37 +787,196 @@ fn layout_recipe_block(
         }
         RecipeKind::Brewing { bottle, reagent, output } => {
             // Bottle + Reagent -> Arrow -> Output potion.
-            slots.push(SlotLayout {
-                rect: [ox, oy + 9.0, SLOT_SIZE, SLOT_SIZE],
-                item_pos: [ox + 1.0, oy + 10.0],
-                is_output: false,
-                is_large: false,
-                input_index: Some(0),
-                stacks: bottle.clone(),
-            });
-            slots.push(SlotLayout {
-                rect: [ox + 22.0, oy + 9.0, SLOT_SIZE, SLOT_SIZE],
-                item_pos: [ox + 23.0, oy + 10.0],
-                is_output: false,
-                is_large: false,
-                input_index: Some(1),
-                stacks: reagent.clone(),
-            });
+            slots.push(SlotLayout::item_slot(
+                [ox, oy + 9.0, SLOT_SIZE, SLOT_SIZE],
+                [ox + 1.0, oy + 10.0],
+                false,
+                false,
+                Some(0),
+                bottle.clone(),
+            ));
+            slots.push(SlotLayout::item_slot(
+                [ox + 22.0, oy + 9.0, SLOT_SIZE, SLOT_SIZE],
+                [ox + 23.0, oy + 10.0],
+                false,
+                false,
+                Some(1),
+                reagent.clone(),
+            ));
             decorations.push(DecorationLayout::BrewingArrow {
                 rect: [ox + 44.0, oy + 10.0, 24.0, 16.0],
             });
-            slots.push(SlotLayout {
-                rect: [ox + 72.0, oy + 5.0, LARGE_SLOT_SIZE, LARGE_SLOT_SIZE],
-                item_pos: [ox + 77.0, oy + 10.0],
-                is_output: true,
-                is_large: true,
-                input_index: None,
-                stacks: vec![output.clone()],
-            });
+            slots.push(SlotLayout::item_slot(
+                [ox + 72.0, oy + 5.0, LARGE_SLOT_SIZE, LARGE_SLOT_SIZE],
+                [ox + 77.0, oy + 10.0],
+                true,
+                true,
+                None,
+                vec![output.clone()],
+            ));
             action_x = ox + 100.0;
             action_y = oy + 12.0;
         }
-        RecipeKind::Generic { width, height, inputs, outputs, note } => {
+        RecipeKind::WorldInteraction {
+            left_items,
+            left_fluid,
+            right_items,
+            right_fluid,
+            output_item,
+            output_fluid,
+            note,
+        } => {
+            // Left (+ Right) -> Arrow -> Output(s) matching `EmiWorldInteractionRecipe`.
+            let mut cur_x = ox;
+            if let Some(fl) = left_fluid {
+                slots.push(SlotLayout::fluid_slot([cur_x, oy + 1.0, SLOT_SIZE, SLOT_SIZE], false, fl.clone()));
+                cur_x += SLOT_SIZE + 2.0;
+            } else if !left_items.is_empty() {
+                slots.push(SlotLayout::item_slot(
+                    [cur_x, oy + 1.0, SLOT_SIZE, SLOT_SIZE],
+                    [cur_x + 1.0, oy + 2.0],
+                    false,
+                    false,
+                    Some(0),
+                    left_items.clone(),
+                ));
+                cur_x += SLOT_SIZE + 2.0;
+            }
+            let has_right = right_fluid.is_some() || !right_items.is_empty();
+            if has_right {
+                decorations.push(DecorationLayout::Text {
+                    pos: [cur_x + 1.0, oy + 6.0],
+                    text: "+".into(),
+                    color: 0xFF404040,
+                });
+                cur_x += 10.0;
+                if let Some(fl) = right_fluid {
+                    slots.push(SlotLayout::fluid_slot([cur_x, oy + 1.0, SLOT_SIZE, SLOT_SIZE], false, fl.clone()));
+                } else {
+                    slots.push(SlotLayout::item_slot(
+                        [cur_x, oy + 1.0, SLOT_SIZE, SLOT_SIZE],
+                        [cur_x + 1.0, oy + 2.0],
+                        false,
+                        false,
+                        Some(1),
+                        right_items.clone(),
+                    ));
+                }
+                cur_x += SLOT_SIZE + 4.0;
+            } else {
+                cur_x += 4.0;
+            }
+            decorations.push(DecorationLayout::Arrow {
+                rect: [cur_x, oy + 2.0, 24.0, 16.0],
+                tooltip: None,
+            });
+            let mut out_x = cur_x + 28.0;
+            if let Some(item) = output_item {
+                slots.push(SlotLayout::item_slot(
+                    [out_x, oy + 1.0, SLOT_SIZE, SLOT_SIZE],
+                    [out_x + 1.0, oy + 2.0],
+                    true,
+                    false,
+                    None,
+                    vec![item.clone()],
+                ));
+                out_x += SLOT_SIZE + 2.0;
+            }
+            if let Some(fl) = output_fluid {
+                slots.push(SlotLayout::fluid_slot([out_x, oy + 1.0, SLOT_SIZE, SLOT_SIZE], true, fl.clone()));
+            }
+            if !note.is_empty() {
+                decorations.push(DecorationLayout::Text {
+                    pos: [ox, oy + 21.0],
+                    text: note.clone(),
+                    color: 0xFF404040,
+                });
+            }
+        }
+        RecipeKind::Composting { input, chance } => {
+            slots.push(SlotLayout::item_slot(
+                [ox, oy + 1.0, SLOT_SIZE, SLOT_SIZE],
+                [ox + 1.0, oy + 2.0],
+                false,
+                false,
+                Some(0),
+                vec![input.clone()],
+            ));
+            let pct = format!("{}%", (chance * 100.0).round() as i32);
+            decorations.push(DecorationLayout::Arrow {
+                rect: [ox + 22.0, oy + 2.0, 24.0, 16.0],
+                tooltip: Some(pct.clone()),
+            });
+            slots.push(SlotLayout::item_slot(
+                [ox + 50.0, oy + 1.0, SLOT_SIZE, SLOT_SIZE],
+                [ox + 51.0, oy + 2.0],
+                true,
+                false,
+                None,
+                vec![ItemEntry::plain("minecraft:bone_meal")],
+            ));
+            decorations.push(DecorationLayout::Text {
+                pos: [ox + 72.0, oy + 6.0],
+                text: pct,
+                color: 0xFF286828,
+            });
+        }
+        RecipeKind::Fuel { item, burn_ticks } => {
+            slots.push(SlotLayout::item_slot(
+                [ox, oy + 1.0, SLOT_SIZE, SLOT_SIZE],
+                [ox + 1.0, oy + 2.0],
+                false,
+                false,
+                Some(0),
+                vec![item.clone()],
+            ));
+            decorations.push(DecorationLayout::Flame {
+                rect: [ox + 22.0, oy + 3.0, 14.0, 14.0],
+                infini_burn: false,
+            });
+            let items = *burn_ticks as f32 / 200.0;
+            let secs = *burn_ticks as f32 / 20.0;
+            let label = if (items - items.round()).abs() < 0.01 {
+                format!("{} items ({:.0}s)", items.round() as i32, secs)
+            } else {
+                format!("{items:.2} items ({secs:.1}s)")
+            };
+            decorations.push(DecorationLayout::Text {
+                pos: [ox + 40.0, oy + 6.0],
+                text: label,
+                color: 0xFF404040,
+            });
+        }
+        RecipeKind::Loot { source_label, source_icon, drops } => {
+            slots.push(SlotLayout::item_slot(
+                [ox, oy, SLOT_SIZE, SLOT_SIZE],
+                [ox + 1.0, oy + 1.0],
+                false,
+                false,
+                None,
+                vec![source_icon.clone()],
+            ));
+            decorations.push(DecorationLayout::Text {
+                pos: [ox + 22.0, oy + 5.0],
+                text: source_label.clone(),
+                color: 0xFF303030,
+            });
+            for (i, drop) in drops.iter().take(21).enumerate() {
+                let sx = ox + (i % 7) as f32 * SLOT_SIZE;
+                let sy = oy + 20.0 + (i / 7) as f32 * SLOT_SIZE;
+                let mut slot = SlotLayout::item_slot(
+                    [sx, sy, SLOT_SIZE, SLOT_SIZE],
+                    [sx + 1.0, sy + 1.0],
+                    true,
+                    false,
+                    None,
+                    vec![drop.item.clone()],
+                );
+                slot.chance = drop.chance;
+                slots.push(slot);
+            }
+        }
+        RecipeKind::Generic { width, height, inputs, fluid_inputs, outputs, fluid_outputs, note } => {
             let w = (*width).clamp(1, 3);
             let h = (*height).clamp(1, 3);
             let mut input_counter = 0usize;
@@ -801,33 +990,44 @@ fn layout_recipe_block(
                 } else {
                     None
                 };
-                slots.push(SlotLayout {
-                    rect: [sx, sy, SLOT_SIZE, SLOT_SIZE],
-                    item_pos: [sx + 1.0, sy + 1.0],
-                    is_output: false,
-                    is_large: false,
+                slots.push(SlotLayout::item_slot(
+                    [sx, sy, SLOT_SIZE, SLOT_SIZE],
+                    [sx + 1.0, sy + 1.0],
+                    false,
+                    false,
                     input_index,
-                    stacks: slot_stacks.clone(),
-                });
+                    slot_stacks.clone(),
+                ));
             }
-            let grid_w = w as f32 * SLOT_SIZE;
+            let mut in_end_x = ox + w as f32 * SLOT_SIZE;
+            let mid_slot_y = oy + ((h as f32 * SLOT_SIZE - SLOT_SIZE) / 2.0).floor().max(0.0);
+            if !fluid_inputs.is_empty() {
+                in_end_x += 2.0;
+                for fl in fluid_inputs.iter().take(2) {
+                    slots.push(SlotLayout::fluid_slot([in_end_x, mid_slot_y, SLOT_SIZE, SLOT_SIZE], false, fl.clone()));
+                    in_end_x += SLOT_SIZE;
+                }
+            }
             let mid_y = oy + ((h as f32 * SLOT_SIZE - 16.0) / 2.0).floor().max(0.0);
             decorations.push(DecorationLayout::Arrow {
-                rect: [ox + grid_w + 3.0, mid_y, 24.0, 16.0],
+                rect: [in_end_x + 3.0, mid_y, 24.0, 16.0],
                 tooltip: None,
             });
-            let out_x = ox + grid_w + 30.0;
-            let out_y = oy + ((h as f32 * SLOT_SIZE - SLOT_SIZE) / 2.0).floor().max(0.0);
-            for (j, out) in outputs.iter().take(4).enumerate() {
-                let sx = out_x + j as f32 * SLOT_SIZE;
-                slots.push(SlotLayout {
-                    rect: [sx, out_y, SLOT_SIZE, SLOT_SIZE],
-                    item_pos: [sx + 1.0, out_y + 1.0],
-                    is_output: true,
-                    is_large: false,
-                    input_index: None,
-                    stacks: vec![out.clone()],
-                });
+            let mut out_x = in_end_x + 30.0;
+            for out in outputs.iter().take(4) {
+                slots.push(SlotLayout::item_slot(
+                    [out_x, mid_slot_y, SLOT_SIZE, SLOT_SIZE],
+                    [out_x + 1.0, mid_slot_y + 1.0],
+                    true,
+                    false,
+                    None,
+                    vec![out.clone()],
+                ));
+                out_x += SLOT_SIZE;
+            }
+            for fl in fluid_outputs.iter().take(2) {
+                slots.push(SlotLayout::fluid_slot([out_x, mid_slot_y, SLOT_SIZE, SLOT_SIZE], true, fl.clone()));
+                out_x += SLOT_SIZE;
             }
             if !note.is_empty() {
                 decorations.push(DecorationLayout::Text {
@@ -846,14 +1046,14 @@ fn layout_recipe_block(
             for (i, item) in members.iter().take(32).enumerate() {
                 let sx = ox + (i % 8) as f32 * SLOT_SIZE;
                 let sy = oy + 12.0 + (i / 8) as f32 * SLOT_SIZE;
-                slots.push(SlotLayout {
-                    rect: [sx, sy, SLOT_SIZE, SLOT_SIZE],
-                    item_pos: [sx + 1.0, sy + 1.0],
-                    is_output: false,
-                    is_large: false,
-                    input_index: None,
-                    stacks: vec![item.clone()],
-                });
+                slots.push(SlotLayout::item_slot(
+                    [sx, sy, SLOT_SIZE, SLOT_SIZE],
+                    [sx + 1.0, sy + 1.0],
+                    false,
+                    false,
+                    None,
+                    vec![item.clone()],
+                ));
             }
         }
     }
@@ -1181,7 +1381,9 @@ pub enum HitTarget {
         slot_index: usize,
         is_output: bool,
         stacks: Vec<ItemEntry>,
+        chance: Option<f32>,
     },
+    FluidSlot(FluidEntry),
     FillButton {
         recipe_index: usize,
         recipe_id: String,
@@ -1295,13 +1497,19 @@ pub fn hit_test(layout: &ScreenLayout, mx: f32, my: f32) -> HitTarget {
             return HitTarget::TreeButton { recipe_index: block.recipe_index };
         }
         for (slot_index, slot) in block.slots.iter().enumerate() {
-            if !slot.stacks.is_empty() && rect_contains(slot.rect, mx, my) {
-                return HitTarget::RecipeSlot {
-                    recipe_index: block.recipe_index,
-                    slot_index,
-                    is_output: slot.is_output,
-                    stacks: slot.stacks.clone(),
-                };
+            if rect_contains(slot.rect, mx, my) {
+                if let Some(fluid) = &slot.fluid {
+                    return HitTarget::FluidSlot(fluid.clone());
+                }
+                if !slot.stacks.is_empty() {
+                    return HitTarget::RecipeSlot {
+                        recipe_index: block.recipe_index,
+                        slot_index,
+                        is_output: slot.is_output,
+                        stacks: slot.stacks.clone(),
+                        chance: slot.chance,
+                    };
+                }
             }
         }
         for dec in &block.decorations {

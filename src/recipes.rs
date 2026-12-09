@@ -2,7 +2,10 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use emi_core::model::{format_mod_name, ItemEntry, RecipeCategory, RecipeEntry, RecipeKind, StackKey};
+use emi_core::loot::ParsedLootTable;
+use emi_core::model::{
+    format_mod_name, FluidEntry, ItemEntry, RecipeCategory, RecipeEntry, RecipeKind, StackKey,
+};
 use emi_core::recipes::{
     extract_tag_names, is_vanilla_type, normalize_shaped_grid, normalize_shapeless_grid,
     RecipeIndex,
@@ -353,6 +356,47 @@ fn brewing_entry(host: &dyn ClientHost, recipe: &Recipe) -> Option<RecipeEntry> 
     })
 }
 
+/// Extract fluid inputs/outputs from a recipe JSON object without naming `serde_json` directly.
+macro_rules! json_fluids {
+    ($json:expr, $keys:expr) => {{
+        let mut out: Vec<FluidEntry> = Vec::new();
+        for key in $keys {
+            if let Some(val) = $json.get(*key) {
+                let items: Vec<_> = match val.as_array() {
+                    Some(list) => list.iter().collect(),
+                    None => vec![val],
+                };
+                for item in items {
+                    if let Some(s) = item.as_str() {
+                        let id = canonical_id(s);
+                        if id != "minecraft:empty" {
+                            out.push(FluidEntry::new(id, 1000));
+                        }
+                    } else if let Some(obj) = item.as_object() {
+                        if let Some(raw_id) = obj
+                            .get("id")
+                            .or_else(|| obj.get("fluid"))
+                            .and_then(|v| v.as_str())
+                        {
+                            let id = canonical_id(raw_id);
+                            if id != "minecraft:empty" {
+                                let amount = obj
+                                    .get("amount")
+                                    .or_else(|| obj.get("mb"))
+                                    .and_then(|v| v.as_u64())
+                                    .map(|n| n.clamp(1, 100_000) as u32)
+                                    .unwrap_or(1000);
+                                out.push(FluidEntry::new(id, amount));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }};
+}
+
 fn generic_entry(
     host: &mut dyn ClientHost,
     ids: &HashMap<ItemKey, String>,
@@ -366,6 +410,11 @@ fn generic_entry(
             .filter(|slot| !slot.is_empty())
             .take(9)
             .collect();
+
+    let fluid_inputs = json_fluids!(
+        recipe.json,
+        ["fluid_inputs", "fluid_input", "fluid_ingredient", "fluid_ingredients"].iter()
+    );
 
     let mut outputs: Vec<ItemEntry> =
         json_list!(recipe.json, ["result", "results", "output", "outputs"].iter())
@@ -382,7 +431,15 @@ fn generic_entry(
             .filter_map(|s| item_stack_entry(ids, s, String::new()))
             .collect();
     }
-    if inputs.is_empty() || outputs.is_empty() {
+
+    let fluid_outputs = json_fluids!(
+        recipe.json,
+        ["fluid_outputs", "fluid_output", "fluid_result", "fluid_results"].iter()
+    );
+
+    if (inputs.is_empty() && fluid_inputs.is_empty())
+        || (outputs.is_empty() && fluid_outputs.is_empty())
+    {
         return None;
     }
 
@@ -391,7 +448,8 @@ fn generic_entry(
     let icon = host
         .recipe_book_category(&recipe.kind)
         .map(|cat| canonical_id(&cat.icon))
-        .unwrap_or_else(|| outputs[0].id.clone());
+        .or_else(|| outputs.first().map(|o| o.id.clone()))
+        .unwrap_or_else(|| "minecraft:crafting_table".into());
     let ns = recipe.kind.split(':').next().unwrap_or("minecraft");
     let path = recipe.kind.split_once(':').map_or(recipe.kind.as_str(), |(_, p)| p);
     let name = format!("{} {}", format_mod_name(ns), format_mod_name(path));
@@ -399,7 +457,15 @@ fn generic_entry(
     Some(RecipeEntry {
         id: recipe.id.clone(),
         category: RecipeCategory::Modded { kind: recipe.kind.clone(), icon, name },
-        kind: RecipeKind::Generic { width, height, inputs, outputs, note: String::new() },
+        kind: RecipeKind::Generic {
+            width,
+            height,
+            inputs,
+            fluid_inputs,
+            outputs,
+            fluid_outputs,
+            note: String::new(),
+        },
         transferable: false,
         supports_tree: false,
     })
@@ -510,8 +576,284 @@ fn convert_recipe(
     }
 }
 
-/// Build the full `RecipeIndex` once per world load from Horizon's recipes and tags.
-pub fn build_index(host: &mut dyn ClientHost, ids: &HashMap<ItemKey, String>) -> RecipeIndex {
+/// Synthesize EMI's Fuel, Composting, Fluid Container, and Vanilla World Interaction recipes.
+fn add_builtin_world_recipes(
+    host: &dyn ClientHost,
+    ids: &HashMap<ItemKey, String>,
+    id_to_key: &HashMap<String, ItemKey>,
+    entries: &mut Vec<RecipeEntry>,
+) {
+    // 1. Fuel & Composting recipes from Horizon's live resolved item components (`item_burn_time`, `item_compost_chance`).
+    let mut sorted_items: Vec<(&String, ItemKey)> = id_to_key.iter().map(|(s, k)| (s, *k)).collect();
+    sorted_items.sort_by(|a, b| a.0.cmp(b.0));
+
+    for (id, key) in &sorted_items {
+        if let Some(ticks) = host.item_burn_time(*key).filter(|&t| t > 0) {
+            entries.push(RecipeEntry {
+                id: format!("emi:fuel/{id}"),
+                category: RecipeCategory::Fuel,
+                kind: RecipeKind::Fuel {
+                    item: ItemEntry::plain(id.as_str()),
+                    burn_ticks: ticks as u32,
+                },
+                transferable: false,
+                supports_tree: false,
+            });
+        }
+        if let Some(chance) = host.item_compost_chance(*key).filter(|&c| c > 0.0) {
+            entries.push(RecipeEntry {
+                id: format!("emi:composting/{id}"),
+                category: RecipeCategory::Composting,
+                kind: RecipeKind::Composting {
+                    input: ItemEntry::plain(id.as_str()),
+                    chance,
+                },
+                transferable: false,
+                supports_tree: false,
+            });
+        }
+    }
+
+    // 2. Fluid container recipes (vanilla water/lava buckets + any modded fluid with a bucket!).
+    if let Some(fluids) = host.registry_entries("minecraft:fluid") {
+        let mut fluid_ids: Vec<String> = fluids.into_iter().map(|f| f.to_string()).collect();
+        fluid_ids.sort();
+        for fid in fluid_ids {
+            if fid == "minecraft:empty" || fid.contains("flowing_") {
+                continue;
+            }
+            if let Some(bucket_key) = host.fluid_bucket(&fid) {
+                if let Some(bucket_id) = ids.get(&bucket_key) {
+                    if bucket_id != "minecraft:air" && id_to_key.contains_key("minecraft:bucket") {
+                        // Bucket + Fluid (1000mB) -> Filled Bucket
+                        entries.push(RecipeEntry {
+                            id: format!("emi:fluid_fill/{fid}"),
+                            category: RecipeCategory::WorldInteraction,
+                            kind: RecipeKind::WorldInteraction {
+                                left_items: vec![ItemEntry::plain("minecraft:bucket")],
+                                left_fluid: None,
+                                right_items: Vec::new(),
+                                right_fluid: Some(FluidEntry::new(&fid, 1000)),
+                                output_item: Some(ItemEntry::plain(bucket_id)),
+                                output_fluid: None,
+                                note: String::new(),
+                            },
+                            transferable: false,
+                            supports_tree: false,
+                        });
+                        // Filled Bucket -> Empty Bucket + Fluid (1000mB)
+                        entries.push(RecipeEntry {
+                            id: format!("emi:fluid_empty/{fid}"),
+                            category: RecipeCategory::WorldInteraction,
+                            kind: RecipeKind::WorldInteraction {
+                                left_items: vec![ItemEntry::plain(bucket_id)],
+                                left_fluid: None,
+                                right_items: Vec::new(),
+                                right_fluid: None,
+                                output_item: Some(ItemEntry::plain("minecraft:bucket")),
+                                output_fluid: Some(FluidEntry::new(&fid, 1000)),
+                                note: String::new(),
+                            },
+                            transferable: false,
+                            supports_tree: false,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    // Water Bottle from Glass Bottle + Water (333 mB)
+    if id_to_key.contains_key("minecraft:glass_bottle") && id_to_key.contains_key("minecraft:potion") {
+        let water_bottle = potion_entry("minecraft:potion", "minecraft:water");
+        entries.push(RecipeEntry {
+            id: "emi:world/water_bottle".into(),
+            category: RecipeCategory::WorldInteraction,
+            kind: RecipeKind::WorldInteraction {
+                left_items: vec![ItemEntry::plain("minecraft:glass_bottle")],
+                left_fluid: None,
+                right_items: Vec::new(),
+                right_fluid: Some(FluidEntry::new("minecraft:water", 333)),
+                output_item: Some(water_bottle.clone()),
+                output_fluid: None,
+                note: String::new(),
+            },
+            transferable: false,
+            supports_tree: false,
+        });
+        if id_to_key.contains_key("minecraft:dirt") && id_to_key.contains_key("minecraft:mud") {
+            entries.push(RecipeEntry {
+                id: "emi:world/mud".into(),
+                category: RecipeCategory::WorldInteraction,
+                kind: RecipeKind::WorldInteraction {
+                    left_items: vec![ItemEntry::plain("minecraft:dirt")],
+                    left_fluid: None,
+                    right_items: vec![water_bottle],
+                    right_fluid: None,
+                    output_item: Some(ItemEntry::plain("minecraft:mud")),
+                    output_fluid: None,
+                    note: String::new(),
+                },
+                transferable: false,
+                supports_tree: false,
+            });
+        }
+    }
+
+    // 3. Concrete powder + Water -> Concrete (all 16 colors)
+    for (id, _) in &sorted_items {
+        if let Some(prefix) = id.strip_suffix("_concrete_powder") {
+            let hardened = format!("{prefix}_concrete");
+            if id_to_key.contains_key(&hardened) {
+                entries.push(RecipeEntry {
+                    id: format!("emi:world/concrete/{prefix}"),
+                    category: RecipeCategory::WorldInteraction,
+                    kind: RecipeKind::WorldInteraction {
+                        left_items: vec![ItemEntry::plain(id.as_str())],
+                        left_fluid: None,
+                        right_items: Vec::new(),
+                        right_fluid: Some(FluidEntry::new("minecraft:water", 1000)),
+                        output_item: Some(ItemEntry::plain(hardened)),
+                        output_fluid: None,
+                        note: String::new(),
+                    },
+                    transferable: false,
+                    supports_tree: false,
+                });
+            }
+        }
+    }
+
+    // 4. Axe stripping (`<ns>:stripped_<base>` from `<ns>:<base>`)
+    let axes: Vec<ItemEntry> = [
+        "minecraft:wooden_axe",
+        "minecraft:stone_axe",
+        "minecraft:iron_axe",
+        "minecraft:golden_axe",
+        "minecraft:diamond_axe",
+        "minecraft:netherite_axe",
+    ]
+    .into_iter()
+    .filter(|id| id_to_key.contains_key(*id))
+    .map(ItemEntry::plain)
+    .collect();
+    if !axes.is_empty() {
+        for (id, _) in &sorted_items {
+            if let Some((ns, path)) = id.split_once(':') {
+                if let Some(base) = path.strip_prefix("stripped_") {
+                    let unstripped = format!("{ns}:{base}");
+                    if id_to_key.contains_key(&unstripped) {
+                        entries.push(RecipeEntry {
+                            id: format!("emi:world/strip/{ns}_{base}"),
+                            category: RecipeCategory::WorldInteraction,
+                            kind: RecipeKind::WorldInteraction {
+                                left_items: vec![ItemEntry::plain(unstripped)],
+                                left_fluid: None,
+                                right_items: axes.clone(),
+                                right_fluid: None,
+                                output_item: Some(ItemEntry::plain(id.as_str())),
+                                output_fluid: None,
+                                note: String::new(),
+                            },
+                            transferable: false,
+                            supports_tree: false,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    // 5. Tilling -> Farmland & Pathing -> Dirt Path
+    let hoes: Vec<ItemEntry> = [
+        "minecraft:wooden_hoe",
+        "minecraft:stone_hoe",
+        "minecraft:iron_hoe",
+        "minecraft:golden_hoe",
+        "minecraft:diamond_hoe",
+        "minecraft:netherite_hoe",
+    ]
+    .into_iter()
+    .filter(|id| id_to_key.contains_key(*id))
+    .map(ItemEntry::plain)
+    .collect();
+    if !hoes.is_empty() && id_to_key.contains_key("minecraft:farmland") {
+        let soil: Vec<ItemEntry> = ["minecraft:dirt", "minecraft:grass_block", "minecraft:dirt_path"]
+            .into_iter()
+            .filter(|id| id_to_key.contains_key(*id))
+            .map(ItemEntry::plain)
+            .collect();
+        if !soil.is_empty() {
+            entries.push(RecipeEntry {
+                id: "emi:world/farmland".into(),
+                category: RecipeCategory::WorldInteraction,
+                kind: RecipeKind::WorldInteraction {
+                    left_items: soil,
+                    left_fluid: None,
+                    right_items: hoes,
+                    right_fluid: None,
+                    output_item: Some(ItemEntry::plain("minecraft:farmland")),
+                    output_fluid: None,
+                    note: String::new(),
+                },
+                transferable: false,
+                supports_tree: false,
+            });
+        }
+    }
+    let shovels: Vec<ItemEntry> = [
+        "minecraft:wooden_shovel",
+        "minecraft:stone_shovel",
+        "minecraft:iron_shovel",
+        "minecraft:golden_shovel",
+        "minecraft:diamond_shovel",
+        "minecraft:netherite_shovel",
+    ]
+    .into_iter()
+    .filter(|id| id_to_key.contains_key(*id))
+    .map(ItemEntry::plain)
+    .collect();
+    if !shovels.is_empty() && id_to_key.contains_key("minecraft:dirt_path") {
+        let soil: Vec<ItemEntry> = [
+            "minecraft:grass_block",
+            "minecraft:dirt",
+            "minecraft:podzol",
+            "minecraft:coarse_dirt",
+            "minecraft:mycelium",
+            "minecraft:rooted_dirt",
+        ]
+        .into_iter()
+        .filter(|id| id_to_key.contains_key(*id))
+        .map(ItemEntry::plain)
+        .collect();
+        if !soil.is_empty() {
+            entries.push(RecipeEntry {
+                id: "emi:world/dirt_path".into(),
+                category: RecipeCategory::WorldInteraction,
+                kind: RecipeKind::WorldInteraction {
+                    left_items: soil,
+                    left_fluid: None,
+                    right_items: shovels,
+                    right_fluid: None,
+                    output_item: Some(ItemEntry::plain("minecraft:dirt_path")),
+                    output_fluid: None,
+                    note: String::new(),
+                },
+                transferable: false,
+                supports_tree: false,
+            });
+        }
+    }
+}
+
+/// Build the full `RecipeIndex` once per world load from Horizon's recipes, complete item tags,
+/// fluids, fuel, composting, world interactions, and server-loaded loot tables.
+pub fn build_index(
+    host: &mut dyn ClientHost,
+    ids: &HashMap<ItemKey, String>,
+    id_to_key: &HashMap<String, ItemKey>,
+    loot_tables: &[ParsedLootTable],
+) -> RecipeIndex {
     let mut kinds: Vec<String> = host.recipe_types().to_vec();
     if !kinds.iter().any(|k| k == "minecraft:brewing") {
         kinds.push("minecraft:brewing".into());
@@ -530,9 +872,32 @@ pub fn build_index(host: &mut dyn ClientHost, ids: &HashMap<ItemKey, String>) ->
         }
     }
 
+    // Add Fuel, Composting, Fluid Containers, and Vanilla World Interaction recipes.
+    add_builtin_world_recipes(host, ids, id_to_key, &mut entries);
+
+    // Add Block Drops, Mob Drops, and Chest Loot from server-loaded loot tables.
+    for table in loot_tables {
+        entries.push(table.clone().into_recipe(|icon_id| id_to_key.contains_key(icon_id)));
+    }
+
+    // Complete item tag discovery via `Tags::item_tags` + `Tags::name` (discovers ALL item tags,
+    // including tags that no recipe ever references!).
     let mut tags: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let tag_host = host.tags();
+    for (&item_key, item_id) in ids {
+        if let Some(tag_keys) = tag_host.item_tags(item_key) {
+            for tk in tag_keys {
+                if let Some(tag_id) = tag_host.name(tk) {
+                    tags.entry(tag_id.to_string()).or_default().push(item_id.clone());
+                }
+            }
+        }
+    }
+    // Also resolve any recipe-referenced tags in case `item_tags` wasn't ready yet.
     for name in tag_names {
+        if tags.contains_key(&name) {
+            continue;
+        }
         let Ok(id) = Identifier::try_from(name.clone()) else { continue };
         let Some(key) = tag_host.key(&id) else { continue };
         let items = tag_host.items(key).unwrap_or_default();
@@ -543,6 +908,10 @@ pub fn build_index(host: &mut dyn ClientHost, ids: &HashMap<ItemKey, String>) ->
         if !member_ids.is_empty() {
             tags.insert(name, member_ids);
         }
+    }
+    for members in tags.values_mut() {
+        members.sort();
+        members.dedup();
     }
 
     RecipeIndex::new(entries, tags)

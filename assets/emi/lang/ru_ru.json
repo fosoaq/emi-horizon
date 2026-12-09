@@ -11,6 +11,12 @@
   "emi.category.stonecutting": "Камнерез",
   "emi.category.smithing": "Кузнечное дело",
   "emi.category.brewing": "Зельеварение",
+  "emi.category.world_interaction": "Взаимодействие с миром",
+  "emi.category.composting": "Компостирование",
+  "emi.category.fuel": "Топливо",
+  "emi.category.block_drops": "Добыча блоков",
+  "emi.category.mob_drops": "Добыча с мобов",
+  "emi.category.chest_loot": "Лут сундуков",
   "emi.category.tag": "Тег",
   "emi.bom.title": "Дерево рецепта",
   "emi.bom.open": "Открыть дерево рецепта",
@@ -28,6 +34,8 @@
   "emi.favorites.title": "Избранное",
   "emi.favorites.hint": "ЛКМ: Рецепты | ПКМ: Применение | Клавиша избранного: Убрать",
   "emi.favorites.cheat_hint": "ЛКМ: Стак | ПКМ: 1 шт. | Клавиша избранного: Убрать",
+  "emi.search.placeholder": "Поиск...",
+  "emi.loot.chance": "Шанс",
   "emi.materials": "Исходные материалы",
   "emi.materials.missing": "Не хватает (с учётом инвентаря)",
   "emi.materials.complete": "Всё есть!",
@@ -57,5 +65,6 @@
   "emi.settings.mod_name.tooltip": "Показывает внизу подсказки, из какого мода предмет.",
   "emi.settings.order": "Порядок списка",
   "emi.settings.order.id": "По id (моды вместе)",
-  "emi.settings.order.name": "По названию"
+  "emi.settings.order.name": "По названию",
+  "emi.settings.order.registry": "По реестру"
 }
