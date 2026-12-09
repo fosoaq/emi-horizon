@@ -1,0 +1,9 @@
+[package]
+name = "emi-core"
+version = "0.2.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "Pure, game-independent core logic and layout engine for EMI for Horizon."
+
+[dependencies]

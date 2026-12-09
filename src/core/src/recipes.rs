@@ -1,0 +1,284 @@
+//! Recipe indexing, shaped-grid normalization, lookup, and EMI-parity sorting.
+
+use std::collections::{BTreeMap, HashMap};
+
+use crate::model::{CategoryTab, ItemEntry, RecipeCategory, RecipeEntry, RecipeKind};
+
+/// Normalize a shaped crafting recipe (`width x height`) into EMI's 3x3 grid (`[Vec<ItemEntry>; 9]`).
+///
+/// Matches `EmiShapedRecipe.padIngredients` + `EmiCraftingRecipe.addWidgets`:
+/// - Pads to 3x3 (`row * 3 + col`).
+/// - If the recipe is 1 column wide (`width == 1`), centers it horizontally into column 1.
+/// - If the recipe is 1 row tall (`height == 1`), centers it vertically into row 1.
+pub fn normalize_shaped_grid(width: usize, height: usize, raw_slots: Vec<Vec<ItemEntry>>) -> [Vec<ItemEntry>; 9] {
+    let mut padded: [Vec<ItemEntry>; 9] = std::array::from_fn(|_| Vec::new());
+    let w = width.min(3);
+    let h = height.min(3);
+    for r in 0..h {
+        for c in 0..w {
+            let src_idx = r * width + c;
+            if let Some(slot) = raw_slots.get(src_idx) {
+                padded[r * 3 + c] = slot.clone();
+            }
+        }
+    }
+
+    // Center 1-wide recipes horizontally and 1-tall recipes vertically, exactly as
+    // `EmiCraftingRecipe.addWidgets` (`canFit(1, 3)` / `canFit(3, 1)`).
+    let fits_1x3 = (0..9).all(|i| padded[i].is_empty() || (i % 3) < 1);
+    let fits_3x1 = (0..9).all(|i| padded[i].is_empty() || (i / 3) < 1);
+    let col_shift = if fits_1x3 { 1 } else { 0 };
+    let row_shift = if fits_3x1 { 1 } else { 0 };
+
+    if col_shift == 0 && row_shift == 0 {
+        return padded;
+    }
+
+    let mut centered: [Vec<ItemEntry>; 9] = std::array::from_fn(|_| Vec::new());
+    for r in 0..3 {
+        for c in 0..3 {
+            let nr = r + row_shift;
+            let nc = c + col_shift;
+            if nr < 3 && nc < 3 {
+                centered[nr * 3 + nc] = std::mem::take(&mut padded[r * 3 + c]);
+            }
+        }
+    }
+    centered
+}
+
+/// Normalize a shapeless recipe's ingredient list into a 3x3 grid (filling slots 0..N).
+pub fn normalize_shapeless_grid(raw_slots: Vec<Vec<ItemEntry>>) -> [Vec<ItemEntry>; 9] {
+    let mut grid: [Vec<ItemEntry>; 9] = std::array::from_fn(|_| Vec::new());
+    for (i, slot) in raw_slots.into_iter().take(9).enumerate() {
+        grid[i] = slot;
+    }
+    grid
+}
+
+/// Extract `#namespace:tag` names referenced inside a recipe's JSON string.
+pub fn extract_tag_names(json_text: &str, out: &mut Vec<String>) {
+    for part in json_text.split("\"#").skip(1) {
+        if let Some(name) = part.split('"').next().filter(|name| name.contains(':')) {
+            if !out.iter().any(|existing| existing == name) {
+                out.push(name.to_owned());
+            }
+        }
+    }
+}
+
+/// Whether a JSON `"type"` string matches a vanilla serializer name, with or without `"minecraft:"`.
+pub fn is_vanilla_type(json_type: &str, bare_name: &str) -> bool {
+    json_type == bare_name || json_type.strip_prefix("minecraft:") == Some(bare_name)
+}
+
+/// Complete client-side recipe & tag index built once per world / datapack reload.
+#[derive(Clone, Debug, Default)]
+pub struct RecipeIndex {
+    pub recipes: Vec<RecipeEntry>,
+    /// Item tag memberships (`"minecraft:planks"` -> `["minecraft:oak_planks", ...]`).
+    pub tags: BTreeMap<String, Vec<String>>,
+    /// Reverse map: item id -> tag names it belongs to (sorted).
+    pub item_tags: HashMap<String, Vec<String>>,
+}
+
+impl RecipeIndex {
+    pub fn new(recipes: Vec<RecipeEntry>, tags: BTreeMap<String, Vec<String>>) -> Self {
+        let mut item_tags: HashMap<String, Vec<String>> = HashMap::new();
+        for (tag_name, members) in &tags {
+            for item_id in members {
+                item_tags.entry(item_id.clone()).or_default().push(tag_name.clone());
+            }
+        }
+        for list in item_tags.values_mut() {
+            list.sort();
+            list.dedup();
+        }
+        Self { recipes, tags, item_tags }
+    }
+
+    /// Recipes that PRODUCE `picked`, grouped into EMI-ordered category tabs.
+    ///
+    /// Matches `EmiApi.displayRecipes`:
+    /// - Returns ONLY actual recipes that output `picked` (NEVER a raw-materials tab!).
+    /// - Categories are ordered identically to `VanillaPlugin` (Crafting -> Smelting -> Blasting ->
+    ///   Smoking -> Campfire -> Stonecutting -> Smithing -> Brewing -> Modded).
+    /// - Recipes inside each tab are sorted deterministically like `EmiRecipeSorting`.
+    pub fn recipes_for(&self, picked: &ItemEntry) -> Vec<CategoryTab> {
+        let mut by_cat: BTreeMap<RecipeCategory, Vec<RecipeEntry>> = BTreeMap::new();
+        for recipe in &self.recipes {
+            if matches!(recipe.category, RecipeCategory::Tag) {
+                continue;
+            }
+            if recipe.matches_output(picked) {
+                by_cat.entry(recipe.category.clone()).or_default().push(recipe.clone());
+            }
+        }
+        finalize_tabs(by_cat, None)
+    }
+
+    /// Recipes that USE `picked` (as an input ingredient OR as a workstation), grouped into
+    /// EMI-ordered category tabs, plus any tags containing `picked` in a final Tags tab.
+    ///
+    /// Matches `EmiApi.displayUses`:
+    /// - Includes recipes taking `picked` as an input.
+    /// - Includes workstation recipes if `picked` is a workstation (e.g. Furnace, Crafting Table).
+    /// - Sorts input-matched recipes by `smallest_presence` first so exact-item uses appear before
+    ///   generic tag uses!
+    pub fn uses_for(&self, picked: &ItemEntry) -> Vec<CategoryTab> {
+        let mut by_cat: BTreeMap<RecipeCategory, Vec<RecipeEntry>> = BTreeMap::new();
+        for recipe in &self.recipes {
+            if matches!(recipe.category, RecipeCategory::Tag) {
+                continue;
+            }
+            let as_input = recipe.matches_input(picked);
+            let as_workstation = picked.components.is_empty()
+                && recipe.category.workstations().iter().any(|ws| ws == &picked.id);
+            if as_input || as_workstation {
+                by_cat.entry(recipe.category.clone()).or_default().push(recipe.clone());
+            }
+        }
+        let mut tabs = finalize_tabs(by_cat, Some(picked));
+
+        // Append Tags tab at the end of Uses if this item belongs to known tags.
+        if let Some(tag_names) = self.item_tags.get(&picked.id) {
+            let tag_views: Vec<RecipeEntry> = tag_names
+                .iter()
+                .filter_map(|tag| {
+                    let members = self.tags.get(tag)?;
+                    if members.is_empty() {
+                        return None;
+                    }
+                    Some(RecipeEntry {
+                        id: format!("emi:tag/{tag}"),
+                        category: RecipeCategory::Tag,
+                        kind: RecipeKind::Tag {
+                            tag_name: tag.clone(),
+                            members: members.iter().map(ItemEntry::plain).collect(),
+                        },
+                        transferable: false,
+                        supports_tree: false,
+                    })
+                })
+                .collect();
+            if !tag_views.is_empty() {
+                tabs.push(CategoryTab { category: RecipeCategory::Tag, recipes: tag_views });
+            }
+        }
+        tabs
+    }
+
+    /// All recipes performed at `workstation_id` (exact port of `EmiApi.displayRecipesForWorkstation`).
+    pub fn recipes_for_workstation(&self, workstation_id: &str) -> Vec<CategoryTab> {
+        let mut by_cat: BTreeMap<RecipeCategory, Vec<RecipeEntry>> = BTreeMap::new();
+        for recipe in &self.recipes {
+            if recipe.category.workstations().iter().any(|ws| ws == workstation_id) {
+                by_cat.entry(recipe.category.clone()).or_default().push(recipe.clone());
+            }
+        }
+        finalize_tabs(by_cat, None)
+    }
+
+    /// All recipes across all categories (exact port of `EmiApi.displayAllRecipes`).
+    pub fn all_recipes(&self) -> Vec<CategoryTab> {
+        let mut by_cat: BTreeMap<RecipeCategory, Vec<RecipeEntry>> = BTreeMap::new();
+        for recipe in &self.recipes {
+            if !matches!(recipe.category, RecipeCategory::Tag) {
+                by_cat.entry(recipe.category.clone()).or_default().push(recipe.clone());
+            }
+        }
+        finalize_tabs(by_cat, None)
+    }
+
+    /// Look up all members of a specific tag (`EmiTagRecipe`).
+    pub fn tag_recipes(&self, tag_name: &str) -> Vec<CategoryTab> {
+        let Some(members) = self.tags.get(tag_name).filter(|m| !m.is_empty()) else {
+            return Vec::new();
+        };
+        vec![CategoryTab {
+            category: RecipeCategory::Tag,
+            recipes: vec![RecipeEntry {
+                id: format!("emi:tag/{tag_name}"),
+                category: RecipeCategory::Tag,
+                kind: RecipeKind::Tag {
+                    tag_name: tag_name.to_owned(),
+                    members: members.iter().map(ItemEntry::plain).collect(),
+                },
+                transferable: false,
+                supports_tree: false,
+            }],
+        }]
+    }
+
+    /// Look up a single recipe by its id.
+    pub fn get_by_id(&self, id: &str) -> Option<&RecipeEntry> {
+        self.recipes.iter().find(|r| r.id == id)
+    }
+
+    /// Return crafting recipes that produce `item_id` (used by BoM expansion).
+    pub fn crafting_recipes_producing(&self, item_id: &str) -> Vec<&RecipeEntry> {
+        self.recipes
+            .iter()
+            .filter(|r| {
+                r.supports_tree
+                    && matches!(r.category, RecipeCategory::Crafting)
+                    && r.primary_output().is_some_and(|out| out.id == item_id && out.components.is_empty())
+            })
+            .collect()
+    }
+}
+
+fn first_input_id(recipe: &RecipeEntry) -> &str {
+    recipe
+        .input_slots()
+        .into_iter()
+        .find_map(|slot| slot.first().map(|s| s.id.as_str()))
+        .unwrap_or("")
+}
+
+fn first_output_id(recipe: &RecipeEntry) -> &str {
+    recipe.primary_output().map_or("", |s| s.id.as_str())
+}
+
+fn finalize_tabs(
+    by_cat: BTreeMap<RecipeCategory, Vec<RecipeEntry>>,
+    uses_context: Option<&ItemEntry>,
+) -> Vec<CategoryTab> {
+    by_cat
+        .into_iter()
+        .filter(|(_, list)| !list.is_empty())
+        .map(|(category, mut recipes)| {
+            if let Some(picked) = uses_context {
+                // `EmiApi.pruneUses`: sort by smallest presence first, then canonical category order.
+                recipes.sort_by(|a, b| {
+                    a.smallest_presence(picked)
+                        .cmp(&b.smallest_presence(picked))
+                        .then_with(|| first_output_id(a).cmp(first_output_id(b)))
+                        .then_with(|| a.id.cmp(&b.id))
+                });
+            } else {
+                match category {
+                    RecipeCategory::Stonecutting | RecipeCategory::Smithing => {
+                        // `EmiRecipeSorting.compareInputThenOutput()`
+                        recipes.sort_by(|a, b| {
+                            first_input_id(a)
+                                .cmp(first_input_id(b))
+                                .then_with(|| first_output_id(a).cmp(first_output_id(b)))
+                                .then_with(|| a.id.cmp(&b.id))
+                        });
+                    }
+                    _ => {
+                        // `EmiRecipeSorting.compareOutputThenInput()`
+                        recipes.sort_by(|a, b| {
+                            first_output_id(a)
+                                .cmp(first_output_id(b))
+                                .then_with(|| first_input_id(a).cmp(first_input_id(b)))
+                                .then_with(|| a.id.cmp(&b.id))
+                        });
+                    }
+                }
+            }
+            CategoryTab { category, recipes }
+        })
+        .collect()
+}
