@@ -37,8 +37,8 @@ What EMI for Horizon does today is in the [README](README.md). This file is what
 
 ## Releases
 
+- [x] A packed `.hmod` on GitHub Releases for the Mors pin, and a note on which pin a player needs (`v0.2.0`).
 - [ ] Make the repository public (the owner decides when).
-- [ ] A packed `.hmod` on GitHub Releases for the Mors pin, and a note on which pin a player needs.
 - [ ] CI that packs the `.hmod` and checks that it builds (needs an SDK that can be fetched).
 - [ ] wasm build with no pin, so one file works on any Horizon build (blocked on the wasm SDK; the
       code has no mixins, so it should move over unchanged).
