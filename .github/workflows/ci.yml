@@ -1,94 +1,34 @@
 name: CI
 
+# On every push and pull request: the tests, and the .hmod packs.
+
 on:
   push:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
-  core-tests-and-package:
-    name: Core tests, translations & .hmod package
-    runs-on: ubuntu-latest
+  test:
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-
       - uses: dtolnay/rust-toolchain@stable
-
-      - name: Run emi-core test suite (parity + 12-language checks)
-        run: cargo test --manifest-path src/core/Cargo.toml --verbose
-
-      - name: Check version consistency across manifests
+      - uses: Swatinem/rust-cache@v2
+      - name: Tests (the parity suite and the 12 translations)
+        run: cargo test --manifest-path src/core/Cargo.toml
+      - name: The versions agree
         run: |
-          python3 - <<'PY'
-          import re
-          from pathlib import Path
-
-          def version_of(path: str) -> str:
-              m = re.search(r'^version\s*=\s*"([^"]+)"', Path(path).read_text(), re.M)
-              assert m, f"Missing version in {path}"
-              return m.group(1)
-
-          v_hmod = version_of("horizon-mod.toml")
-          v_root = version_of("Cargo.toml")
-          v_core = version_of("src/core/Cargo.toml")
-          assert v_hmod == v_root == v_core, (
-              f"Version mismatch: horizon-mod.toml={v_hmod}, Cargo.toml={v_root}, src/core/Cargo.toml={v_core}"
-          )
-          print(f"All manifests match version {v_hmod}")
-          PY
-
-      - name: Pack and validate .hmod archive
-        run: |
-          python3 - <<'PY'
-          import re, zipfile
-          from pathlib import Path
-
-          root = Path(".").resolve()
-          manifest = (root / "horizon-mod.toml").read_text()
-          mid = re.search(r'^id = "(.*)"', manifest, re.M).group(1)
-          ver = re.search(r'^version = "(.*)"', manifest, re.M).group(1)
-          root_files = {"horizon-mod.toml", "icon.png", "Cargo.toml", "Cargo.lock"}
-          root_text = ("README", "LICENSE", "LICENCE", "COPYING", "NOTICE")
-
-          files = []
-          for p in sorted(root.rglob("*")):
-              rel = p.relative_to(root)
-              if not p.is_file() or rel.parts[0] in (".horizon", "target", ".git", ".github", "dist"):
-                  continue
-              top = rel.parts[0]
-              if len(rel.parts) == 1:
-                  if top in root_files or top.upper().startswith(root_text):
-                      files.append(rel)
-              elif top in ("assets", "data") or (top == "src" and p.suffix in (".rs", ".toml")):
-                  files.append(rel)
-
-          out = root / "dist" / f"{mid}-{ver}.hmod"
-          out.parent.mkdir(exist_ok=True)
-          with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
-              for rel in files:
-                  info = zipfile.ZipInfo(rel.as_posix(), date_time=(2026, 1, 1, 0, 0, 0))
-                  info.compress_type = zipfile.ZIP_DEFLATED
-                  info.external_attr = 0o644 << 16
-                  z.writestr(info, (root / rel).read_bytes())
-
-          with zipfile.ZipFile(out) as z:
-              names = set(z.namelist())
-              for required in (
-                  "horizon-mod.toml",
-                  "Cargo.toml",
-                  "icon.png",
-                  "LICENSE",
-                  "README.md",
-                  "src/lib.rs",
-                  "src/core/Cargo.toml",
-                  "assets/emi/lang/en_us.json",
-              ):
-                  assert required in names, f"Missing {required} in {out.name}"
-          print(f"Validated {out.name}: {len(files)} files ({out.stat().st_size // 1024} KB)")
-          PY
-
-      - name: Upload .hmod package artifact
-        uses: actions/upload-artifact@v4
+          v=$(sed -n 's/^version = "\(.*\)"/\1/p' horizon-mod.toml | head -1)
+          for f in Cargo.toml src/core/Cargo.toml; do
+            [ "$(sed -n 's/^version = "\(.*\)"/\1/p' $f | head -1)" = "$v" ] || { echo "::error::$f is not at $v"; exit 1; }
+          done
+      - name: Pack the .hmod
+        run: python3 tools/pack_hmod.py . dist
+      - uses: actions/upload-artifact@v4
         with:
-          name: emi-hmod
+          name: hmod
           path: dist/*.hmod
+          retention-days: 7

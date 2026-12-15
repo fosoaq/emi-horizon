@@ -85,6 +85,18 @@ It is a native mod (Rust source built by the launcher against your game build):
 
 Status: tested on the Mors fork of Horizon (macOS, arm64). Stock Horizon builds are untested.
 
+## Releasing
+
+Raise `version` in `horizon-mod.toml`, `Cargo.toml` and `src/core/Cargo.toml` (CI checks they agree), commit, then tag and push:
+
+```sh
+git tag -a vX.Y.Z -m "What changed, in a line or two"
+git push origin vX.Y.Z
+```
+
+The workflow **Release** runs the tests, packs the `.hmod` (`tools/pack_hmod.py`) and attaches it to a GitHub release;
+the tag's message becomes the release notes. Mors' launcher then offers the new version in Discover within a few hours.
+
 ## Licence
 
 MIT, like the original EMI. See `LICENSE`.
