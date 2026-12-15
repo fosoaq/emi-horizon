@@ -1,7 +1,7 @@
 # Roadmap
 
 What EMI for Horizon does today is in the [README](README.md). This file tracks what has been
-completed and verified, and what remains blocked on upstream Horizon or owner decisions.
+completed and verified, and what remains blocked on upstream Horizon.
 
 ## Needs checking
 
@@ -52,7 +52,7 @@ completed and verified, and what remains blocked on upstream Horizon or owner de
 ## Releases
 
 - [x] A packed `.hmod` on GitHub Releases for the Mors pin, and a note on which pin a player needs (`v0.2.0`).
-- [ ] Make the repository public (the owner decides when).
+- [ ] Make the repository public.
 - [ ] CI that packs the `.hmod` and builds it against Horizon (`.github/workflows/ci.yml` runs the
       27-test `emi-core` parity & 12-language suite, verifies manifest versions, and packs + validates
       `.hmod` on every push/PR; native SDK compilation in CI awaits a publicly fetchable Horizon SDK).
