@@ -1,6 +1,6 @@
 id = "emi"
 name = "EMI"
-version = "0.4.0"
+version = "0.4.1"
 description = "EMI for Horizon: an item and recipe viewer."
 authors = ["fosoaq"]
 license = "MIT"
@@ -15,5 +15,5 @@ capabilities = ["registries"]
 # so the pin may move to any build that has the same hooks.
 [native]
 game = "26.3"
-horizon = "d68f50665b2760690c0428a0228dfd4407efe094"
+horizon = "05803432d913ecc4ead1e34253d981c9b0663db6"
 mixins = "e59da9094f0c2fdda6c627fe9eff22dec6a906f0"
