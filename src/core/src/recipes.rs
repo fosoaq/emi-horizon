@@ -132,8 +132,8 @@ impl RecipeIndex {
                 continue;
             }
             let as_input = recipe.matches_input(picked);
-            let as_workstation = picked.components.is_empty()
-                && recipe.category.workstations().iter().any(|ws| ws == &picked.id);
+            let as_workstation =
+                picked.components.is_empty() && recipe.category.workstations().iter().any(|ws| ws == &picked.id);
             if as_input || as_workstation {
                 by_cat.entry(recipe.category.clone()).or_default().push(recipe.clone());
             }
@@ -261,11 +261,7 @@ impl RecipeIndex {
         let mut list: Vec<&RecipeEntry> = self
             .recipes
             .iter()
-            .filter(|r| {
-                r.supports_tree
-                    && !matches!(r.category, RecipeCategory::Tag)
-                    && r.matches_output(picked)
-            })
+            .filter(|r| r.supports_tree && !matches!(r.category, RecipeCategory::Tag) && r.matches_output(picked))
             .collect();
         list.sort_by(|a, b| a.category.cmp(&b.category).then_with(|| a.id.cmp(&b.id)));
         list
@@ -312,11 +308,7 @@ impl RecipeIndex {
 }
 
 fn first_input_id(recipe: &RecipeEntry) -> &str {
-    recipe
-        .input_slots()
-        .into_iter()
-        .find_map(|slot| slot.first().map(|s| s.id.as_str()))
-        .unwrap_or("")
+    recipe.input_slots().into_iter().find_map(|slot| slot.first().map(|s| s.id.as_str())).unwrap_or("")
 }
 
 fn first_output_id(recipe: &RecipeEntry) -> &str {

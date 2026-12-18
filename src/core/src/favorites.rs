@@ -6,7 +6,7 @@
 //!   mod overlays) so it never overlaps them.
 //! - Paginates cleanly (`< 1 / N >`) when more favourites exist than fit vertically.
 
-use crate::layout::{rect_contains, wrap_index, SLOT_SIZE};
+use crate::layout::{SLOT_SIZE, rect_contains, wrap_index};
 
 const MARGIN_LEFT: f32 = 4.0;
 const MARGIN_TOP: f32 = 6.0;
@@ -116,11 +116,7 @@ pub fn compute_favorites_layout(
     let end = (start + per_page).min(favorites_count);
     let shown_count = end - start;
 
-    let used_rows = if page_count > 1 {
-        max_rows
-    } else {
-        shown_count.div_ceil(columns).clamp(1, max_rows)
-    };
+    let used_rows = if page_count > 1 { max_rows } else { shown_count.div_ceil(columns).clamp(1, max_rows) };
 
     let grid_w = columns as f32 * SLOT_SIZE;
     let panel_w = (grid_w + PANEL_PAD * 2.0).max(avail_w.min(76.0));
@@ -129,10 +125,7 @@ pub fn compute_favorites_layout(
 
     let header = [panel[0] + PANEL_PAD, panel[1] + PANEL_PAD, panel_w - PANEL_PAD * 2.0, HEADER_H - 2.0];
     let (prev_btn, next_btn) = if page_count > 1 {
-        (
-            Some([header[0], header[1], 12.0, 12.0]),
-            Some([header[0] + header[2] - 12.0, header[1], 12.0, 12.0]),
-        )
+        (Some([header[0], header[1], 12.0, 12.0]), Some([header[0] + header[2] - 12.0, header[1], 12.0, 12.0]))
     } else {
         (None, None)
     };
@@ -151,17 +144,7 @@ pub fn compute_favorites_layout(
         });
     }
 
-    Some(FavoritesLayout {
-        panel,
-        header,
-        prev_btn,
-        next_btn,
-        page,
-        page_count,
-        columns,
-        rows: used_rows,
-        slots,
-    })
+    Some(FavoritesLayout { panel, header, prev_btn, next_btn, page, page_count, columns, rows: used_rows, slots })
 }
 
 /// Hit-test a cursor position `(mx, my)` against the left-hand favourites sidebar.

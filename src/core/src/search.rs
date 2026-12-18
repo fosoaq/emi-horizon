@@ -9,7 +9,7 @@
 //! - `"quoted phrase"` — matches an exact phrase containing spaces
 //! - `*query` — filters to favorited items only
 
-use crate::model::{format_mod_name, StackKey};
+use crate::model::{StackKey, format_mod_name};
 
 /// Searchable metadata for one item in the index.
 #[derive(Clone, Debug)]
@@ -65,9 +65,7 @@ impl Term {
         } else {
             match self.kind {
                 TermKind::Default => item.id_lower.contains(&self.text) || item.name_lower.contains(&self.text),
-                TermKind::Mod => {
-                    item.namespace_lower.contains(&self.text) || item.mod_name_lower.contains(&self.text)
-                }
+                TermKind::Mod => item.namespace_lower.contains(&self.text) || item.mod_name_lower.contains(&self.text),
                 TermKind::Tag => item.tags_lower.iter().any(|t| t.contains(&self.text)),
             }
         };

@@ -6,16 +6,13 @@ use std::collections::{BTreeMap, HashMap};
 use emi_core::bom::{can_craft_recipe, compute_bom, missing_slots};
 use emi_core::history::History;
 use emi_core::layout::{
-    compute_layout, hit_test, HitTarget, RecipeScreenState, MIN_WIDTH, TAB_PAGE_SIZE,
-    TAB_SELECTED_LIFT,
+    HitTarget, MIN_WIDTH, RecipeScreenState, TAB_PAGE_SIZE, TAB_SELECTED_LIFT, compute_layout, hit_test,
 };
 use emi_core::model::{
-    format_give_command, format_mod_name, ItemEntry, RecipeCategory, RecipeEntry, RecipeKind,
-    StackKey,
+    ItemEntry, RecipeCategory, RecipeEntry, RecipeKind, StackKey, format_give_command, format_mod_name,
 };
 use emi_core::recipes::{
-    extract_tag_names, is_vanilla_type, normalize_shaped_grid, normalize_shapeless_grid,
-    RecipeIndex,
+    RecipeIndex, extract_tag_names, is_vanilla_type, normalize_shaped_grid, normalize_shapeless_grid,
 };
 use emi_core::search::{SearchItem, SearchQuery};
 
@@ -63,11 +60,7 @@ fn build_vanilla_fixture() -> RecipeIndex {
         id: "minecraft:crafting_table".into(),
         category: RecipeCategory::Crafting,
         kind: RecipeKind::Crafting {
-            slots: normalize_shaped_grid(
-                2,
-                2,
-                vec![planks_slot(), planks_slot(), planks_slot(), planks_slot()],
-            ),
+            slots: normalize_shaped_grid(2, 2, vec![planks_slot(), planks_slot(), planks_slot(), planks_slot()]),
             output: ItemEntry::plain("minecraft:crafting_table"),
             shapeless: false,
             note: String::new(),
@@ -251,26 +244,17 @@ fn build_vanilla_fixture() -> RecipeIndex {
     });
 
     // 9. Brewing recipes with distinct potion components
-    let water = ItemEntry::with_components(
-        "minecraft:potion",
-        1,
-        "[minecraft:potion_contents={potion:\"minecraft:water\"}]",
-    );
-    let awkward = ItemEntry::with_components(
-        "minecraft:potion",
-        1,
-        "[minecraft:potion_contents={potion:\"minecraft:awkward\"}]",
-    );
+    let water =
+        ItemEntry::with_components("minecraft:potion", 1, "[minecraft:potion_contents={potion:\"minecraft:water\"}]");
+    let awkward =
+        ItemEntry::with_components("minecraft:potion", 1, "[minecraft:potion_contents={potion:\"minecraft:awkward\"}]");
     let swiftness = ItemEntry::with_components(
         "minecraft:potion",
         1,
         "[minecraft:potion_contents={potion:\"minecraft:swiftness\"}]",
     );
-    let healing = ItemEntry::with_components(
-        "minecraft:potion",
-        1,
-        "[minecraft:potion_contents={potion:\"minecraft:healing\"}]",
-    );
+    let healing =
+        ItemEntry::with_components("minecraft:potion", 1, "[minecraft:potion_contents={potion:\"minecraft:healing\"}]");
     recipes.push(RecipeEntry {
         id: "minecraft:brewing/awkward".into(),
         category: RecipeCategory::Brewing,
@@ -308,16 +292,9 @@ fn build_vanilla_fixture() -> RecipeIndex {
     let mut tags = BTreeMap::new();
     tags.insert(
         "minecraft:planks".into(),
-        vec![
-            "minecraft:oak_planks".into(),
-            "minecraft:spruce_planks".into(),
-            "minecraft:birch_planks".into(),
-        ],
+        vec!["minecraft:oak_planks".into(), "minecraft:spruce_planks".into(), "minecraft:birch_planks".into()],
     );
-    tags.insert(
-        "minecraft:logs".into(),
-        vec!["minecraft:oak_log".into(), "minecraft:spruce_log".into()],
-    );
+    tags.insert("minecraft:logs".into(), vec!["minecraft:oak_log".into(), "minecraft:spruce_log".into()]);
 
     RecipeIndex::new(recipes, tags)
 }
@@ -360,18 +337,12 @@ fn category_order_matches_emi_vanilla_plugin_not_alphabetical() {
     // Iron Ingot: Crafting -> Smelting -> Blasting (NOT alphabetical Blasting first!)
     let iron_tabs = index.recipes_for(&ItemEntry::plain("minecraft:iron_ingot"));
     let iron_cats: Vec<_> = iron_tabs.iter().map(|t| t.category.clone()).collect();
-    assert_eq!(
-        iron_cats,
-        vec![RecipeCategory::Crafting, RecipeCategory::Smelting, RecipeCategory::Blasting]
-    );
+    assert_eq!(iron_cats, vec![RecipeCategory::Crafting, RecipeCategory::Smelting, RecipeCategory::Blasting]);
 
     // Cooked Beef: Smelting -> Smoking -> CampfireCooking (NOT Campfire first!)
     let beef_tabs = index.recipes_for(&ItemEntry::plain("minecraft:cooked_beef"));
     let beef_cats: Vec<_> = beef_tabs.iter().map(|t| t.category.clone()).collect();
-    assert_eq!(
-        beef_cats,
-        vec![RecipeCategory::Smelting, RecipeCategory::Smoking, RecipeCategory::CampfireCooking]
-    );
+    assert_eq!(beef_cats, vec![RecipeCategory::Smelting, RecipeCategory::Smoking, RecipeCategory::CampfireCooking]);
 }
 
 #[test]
@@ -473,11 +444,7 @@ fn bug2_recipe_screen_opens_centered_near_top_never_in_right_panel() {
         );
 
         // MUST NEVER overlap the right-side item panel!
-        assert!(
-            x + w <= rp_left - 4.0,
-            "at {sw}x{sh}: panel right edge {} overlaps right sidebar at {rp_left}",
-            x + w
-        );
+        assert!(x + w <= rp_left - 4.0, "at {sw}x{sh}: panel right edge {} overlaps right sidebar at {rp_left}", x + w);
 
         // MUST be positioned near the top with top tabs completely visible on screen!
         assert!(y >= 28.0, "y={y} must leave headroom for top tabs");
@@ -534,16 +501,10 @@ fn tab_pagination_and_hit_testing_match_emi() {
     );
 
     let fill = layout.recipes[0].fill_button.unwrap();
-    assert!(matches!(
-        hit_test(&layout, fill[0] + 2.0, fill[1] + 2.0),
-        HitTarget::FillButton { recipe_index: 0, .. }
-    ));
+    assert!(matches!(hit_test(&layout, fill[0] + 2.0, fill[1] + 2.0), HitTarget::FillButton { recipe_index: 0, .. }));
 
     let tree = layout.recipes[0].tree_button.unwrap();
-    assert_eq!(
-        hit_test(&layout, tree[0] + 2.0, tree[1] + 2.0),
-        HitTarget::TreeButton { recipe_index: 0 }
-    );
+    assert_eq!(hit_test(&layout, tree[0] + 2.0, tree[1] + 2.0), HitTarget::TreeButton { recipe_index: 0 });
 
     let ws = &layout.workstations[0];
     assert_eq!(
@@ -587,8 +548,7 @@ fn bom_aggregates_inputs_and_reuses_leftovers_accurately() {
     let pick = index.get_by_id("minecraft:wooden_pickaxe").unwrap();
     let pick_bom = compute_bom(&index, pick, 1, &empty_inv).unwrap();
     assert_eq!(pick_bom.raw_costs, vec![(ItemEntry::with_count("minecraft:oak_log", 2), 2)]);
-    let leftover_map: HashMap<String, u32> =
-        pick_bom.leftovers.iter().map(|(e, c)| (e.id.clone(), *c)).collect();
+    let leftover_map: HashMap<String, u32> = pick_bom.leftovers.iter().map(|(e, c)| (e.id.clone(), *c)).collect();
     assert_eq!(leftover_map.get("minecraft:oak_planks"), Some(&3));
     assert_eq!(leftover_map.get("minecraft:stick"), Some(&2));
 
@@ -715,26 +675,16 @@ fn history_back_forward_and_close_match_emi_history() {
 
 #[test]
 fn search_supports_mod_tag_negation_or_quotes_and_favorites() {
-    let oak_planks = SearchItem::new(
-        StackKey::plain("minecraft:oak_planks"),
-        "Oak Planks",
-        &["minecraft:planks".into()],
-    );
-    let wooden_pick = SearchItem::new(
-        StackKey::plain("minecraft:wooden_pickaxe"),
-        "Wooden Pickaxe",
-        &["minecraft:pickaxes".into()],
-    );
+    let oak_planks =
+        SearchItem::new(StackKey::plain("minecraft:oak_planks"), "Oak Planks", &["minecraft:planks".into()]);
+    let wooden_pick =
+        SearchItem::new(StackKey::plain("minecraft:wooden_pickaxe"), "Wooden Pickaxe", &["minecraft:pickaxes".into()]);
     let diamond_pick = SearchItem::new(
         StackKey::plain("minecraft:diamond_pickaxe"),
         "Diamond Pickaxe",
         &["minecraft:pickaxes".into()],
     );
-    let modded_gear = SearchItem::new(
-        StackKey::plain("create_deco:brass_cog"),
-        "Brass Cog",
-        &["create:cogs".into()],
-    );
+    let modded_gear = SearchItem::new(StackKey::plain("create_deco:brass_cog"), "Brass Cog", &["create:cogs".into()]);
 
     // Negation
     let q = SearchQuery::parse("pickaxe -wooden");
@@ -772,28 +722,16 @@ fn search_supports_mod_tag_negation_or_quotes_and_favorites() {
 
 #[test]
 fn favorites_and_give_preserve_components() {
-    let swift = StackKey::new(
-        "minecraft:potion",
-        "[minecraft:potion_contents={potion:\"minecraft:swiftness\"}]",
-    );
-    let heal = StackKey::new(
-        "minecraft:potion",
-        "[minecraft:potion_contents={potion:\"minecraft:healing\"}]",
-    );
+    let swift = StackKey::new("minecraft:potion", "[minecraft:potion_contents={potion:\"minecraft:swiftness\"}]");
+    let heal = StackKey::new("minecraft:potion", "[minecraft:potion_contents={potion:\"minecraft:healing\"}]");
     assert_ne!(swift, heal);
 
     let line = swift.to_line();
     assert_eq!(StackKey::from_line(&line), Some(swift.clone()));
     assert_eq!(StackKey::from_line("minecraft:diamond"), Some(StackKey::plain("minecraft:diamond")));
 
-    let give = format_give_command(
-        &ItemEntry::with_components("minecraft:potion", 1, &swift.components),
-        1,
-    );
-    assert_eq!(
-        give,
-        "/give @s minecraft:potion[minecraft:potion_contents={potion:\"minecraft:swiftness\"}] 1"
-    );
+    let give = format_give_command(&ItemEntry::with_components("minecraft:potion", 1, &swift.components), 1);
+    assert_eq!(give, "/give @s minecraft:potion[minecraft:potion_contents={potion:\"minecraft:swiftness\"}] 1");
 
     assert_eq!(format_mod_name("minecraft"), "Minecraft");
     assert_eq!(format_mod_name("create_deco"), "Create Deco");
@@ -864,7 +802,7 @@ fn page_baking_and_wrapping_matches_recipe_tab() {
 
 #[test]
 fn interactive_recipe_tree_alternative_recipe_substitution_and_raw_toggle() {
-    use emi_core::bom::{compute_bom_with_resolutions, NodeResolution, TreeResolutions};
+    use emi_core::bom::{NodeResolution, TreeResolutions, compute_bom_with_resolutions};
 
     let mut index = build_vanilla_fixture();
     // Add birch planks recipe & bamboo sticks alternative to test tag & recipe choices!
@@ -908,15 +846,16 @@ fn interactive_recipe_tree_alternative_recipe_substitution_and_raw_toggle() {
     );
     let birch_bom = compute_bom_with_resolutions(&index, pick, 1, &empty, &res).unwrap();
     assert_eq!(birch_bom.raw_costs, vec![(ItemEntry::with_count("minecraft:birch_log", 2), 2)]);
-    assert!(birch_bom.tree.children.iter().any(|c| c.key == StackKey::plain("minecraft:birch_planks") && c.custom_resolved));
+    assert!(
+        birch_bom.tree.children.iter().any(|c| c.key == StackKey::plain("minecraft:birch_planks") && c.custom_resolved)
+    );
 
     // 3. User marks `minecraft:stick` as Raw/Base material (Shift+Right-click):
     //    Now raw costs are 2 Sticks + 1 Birch Log (4 planks - 3 used = 1 leftover birch plank)!
     res.toggle_raw(StackKey::plain("minecraft:stick"));
     assert_eq!(res.recipes.get(&StackKey::plain("minecraft:stick")), Some(&NodeResolution::Raw));
     let raw_stick_bom = compute_bom_with_resolutions(&index, pick, 1, &empty, &res).unwrap();
-    let cost_map: HashMap<String, u32> =
-        raw_stick_bom.raw_costs.iter().map(|(e, c)| (e.id.clone(), *c)).collect();
+    let cost_map: HashMap<String, u32> = raw_stick_bom.raw_costs.iter().map(|(e, c)| (e.id.clone(), *c)).collect();
     assert_eq!(cost_map.get("minecraft:stick"), Some(&2));
     assert_eq!(cost_map.get("minecraft:birch_log"), Some(&1));
 
@@ -924,12 +863,8 @@ fn interactive_recipe_tree_alternative_recipe_substitution_and_raw_toggle() {
     //    while raw costs STILL include Birch Logs!
     res.toggle_collapsed(StackKey::plain("minecraft:birch_planks"));
     let folded_bom = compute_bom_with_resolutions(&index, pick, 1, &empty, &res).unwrap();
-    let planks_node = folded_bom
-        .tree
-        .children
-        .iter()
-        .find(|c| c.key == StackKey::plain("minecraft:birch_planks"))
-        .unwrap();
+    let planks_node =
+        folded_bom.tree.children.iter().find(|c| c.key == StackKey::plain("minecraft:birch_planks")).unwrap();
     assert!(planks_node.collapsed);
     assert!(planks_node.children.is_empty());
     assert!(folded_bom.raw_costs.iter().any(|(e, _)| e.id == "minecraft:birch_log"));
@@ -968,8 +903,7 @@ fn interactive_recipe_tree_alternative_recipe_substitution_and_raw_toggle() {
         "minecraft:iron_ingot_from_blasting_raw_iron".into(),
     );
     let iron_bom = compute_bom_with_resolutions(&index, &iron_pick, 1, &empty, &iron_res).unwrap();
-    let iron_costs: HashMap<String, u32> =
-        iron_bom.raw_costs.iter().map(|(e, c)| (e.id.clone(), *c)).collect();
+    let iron_costs: HashMap<String, u32> = iron_bom.raw_costs.iter().map(|(e, c)| (e.id.clone(), *c)).collect();
     assert_eq!(iron_costs.get("minecraft:raw_iron"), Some(&3));
     assert_eq!(iron_costs.get("minecraft:iron_ingot"), None);
 }
@@ -1020,15 +954,9 @@ fn resolution_picker_and_bom_tree_hit_testing() {
     let rbtn = rlayout.recipes[0].resolve_button.expect("resolve checkmark button");
     assert!(rlayout.recipes[0].fill_button.is_none());
     assert!(rlayout.recipes[0].tree_button.is_none());
-    assert_eq!(
-        hit_test(&rlayout, rbtn[0] + 2.0, rbtn[1] + 2.0),
-        HitTarget::ResolveButton { recipe_index: 0 }
-    );
+    assert_eq!(hit_test(&rlayout, rbtn[0] + 2.0, rbtn[1] + 2.0), HitTarget::ResolveButton { recipe_index: 0 });
     let raw_btn = rlayout.resolve_raw_button.expect("raw button for non-root resolve");
-    assert_eq!(
-        hit_test(&rlayout, raw_btn[0] + 4.0, raw_btn[1] + 4.0),
-        HitTarget::ResolveRawButton
-    );
+    assert_eq!(hit_test(&rlayout, raw_btn[0] + 4.0, raw_btn[1] + 4.0), HitTarget::ResolveRawButton);
 }
 
 // =========================================================================
@@ -1038,7 +966,7 @@ fn resolution_picker_and_bom_tree_hit_testing() {
 
 #[test]
 fn left_favorites_sidebar_layout_pagination_and_exclusion_avoidance() {
-    use emi_core::favorites::{compute_favorites_layout, hit_test_favorites, FavoritesHit};
+    use emi_core::favorites::{FavoritesHit, compute_favorites_layout, hit_test_favorites};
 
     let container = [232.0, 97.0, 176.0, 166.0];
 
@@ -1084,7 +1012,7 @@ fn left_favorites_sidebar_layout_pagination_and_exclusion_avoidance() {
 #[test]
 fn station_transfer_planner_furnace_stonecutter_smithing_and_brewing() {
     use emi_core::layout::compute_layout_with_station;
-    use emi_core::transfer::{plan_station_transfer, SlotSnapshot, StationMenu, TransferStep};
+    use emi_core::transfer::{SlotSnapshot, StationMenu, TransferStep, plan_station_transfer};
 
     let index = build_vanilla_fixture();
 
@@ -1106,14 +1034,7 @@ fn station_transfer_planner_furnace_stonecutter_smithing_and_brewing() {
     );
 
     let steps_max = plan_station_transfer(StationMenu::Furnace, smelt, &furnace_slots, true, true, None).unwrap();
-    assert_eq!(
-        steps_max,
-        vec![
-            TransferStep::QuickMove(0),
-            TransferStep::PickupLeft(3),
-            TransferStep::PickupLeft(0),
-        ]
-    );
+    assert_eq!(steps_max, vec![TransferStep::QuickMove(0), TransferStep::PickupLeft(3), TransferStep::PickupLeft(0),]);
 
     // 2. Stonecutter: moves stone into slot 0 AND clicks exact button index!
     let sc_recipe = RecipeEntry {
@@ -1128,15 +1049,9 @@ fn station_transfer_planner_furnace_stonecutter_smithing_and_brewing() {
     };
     let mut sc_slots = vec![SlotSnapshot { item: None }; 38];
     sc_slots[5] = SlotSnapshot { item: Some(ItemEntry::with_count("minecraft:stone", 1)) };
-    let sc_steps = plan_station_transfer(StationMenu::Stonecutter, &sc_recipe, &sc_slots, true, false, Some(2)).unwrap();
-    assert_eq!(
-        sc_steps,
-        vec![
-            TransferStep::PickupLeft(5),
-            TransferStep::PickupLeft(0),
-            TransferStep::ClickButton(2),
-        ]
-    );
+    let sc_steps =
+        plan_station_transfer(StationMenu::Stonecutter, &sc_recipe, &sc_slots, true, false, Some(2)).unwrap();
+    assert_eq!(sc_steps, vec![TransferStep::PickupLeft(5), TransferStep::PickupLeft(0), TransferStep::ClickButton(2),]);
 
     // 3. Smithing Table: fills template (0), base (1), addition (2)
     let smith = RecipeEntry {
@@ -1153,7 +1068,8 @@ fn station_transfer_planner_furnace_stonecutter_smithing_and_brewing() {
         supports_tree: true,
     };
     let mut smith_slots = vec![SlotSnapshot { item: None }; 40];
-    smith_slots[4] = SlotSnapshot { item: Some(ItemEntry::with_count("minecraft:netherite_upgrade_smithing_template", 1)) };
+    smith_slots[4] =
+        SlotSnapshot { item: Some(ItemEntry::with_count("minecraft:netherite_upgrade_smithing_template", 1)) };
     smith_slots[5] = SlotSnapshot { item: Some(ItemEntry::with_count("minecraft:diamond_pickaxe", 1)) };
     smith_slots[6] = SlotSnapshot { item: Some(ItemEntry::with_count("minecraft:netherite_ingot", 3)) };
     let smith_steps = plan_station_transfer(StationMenu::Smithing, &smith, &smith_slots, true, false, None).unwrap();
@@ -1174,9 +1090,11 @@ fn station_transfer_planner_furnace_stonecutter_smithing_and_brewing() {
     let tabs = index.recipes_for(&ItemEntry::plain("minecraft:iron_ingot"));
     let mut state = RecipeScreenState::recipes(tabs).unwrap();
     state.set_tab(1); // Smelting tab
-    let closed_layout = compute_layout_with_station(&state, 640.0, 360.0, Some(460.0), None, Some(StationMenu::Inventory));
+    let closed_layout =
+        compute_layout_with_station(&state, 640.0, 360.0, Some(460.0), None, Some(StationMenu::Inventory));
     assert!(closed_layout.recipes[0].fill_button.is_none());
-    let furnace_layout = compute_layout_with_station(&state, 640.0, 360.0, Some(460.0), None, Some(StationMenu::Furnace));
+    let furnace_layout =
+        compute_layout_with_station(&state, 640.0, 360.0, Some(460.0), None, Some(StationMenu::Furnace));
     assert!(furnace_layout.recipes[0].fill_button.is_some());
 }
 
@@ -1366,9 +1284,7 @@ fn loot_table_json_parser_extracts_blocks_mobs_and_chests() {
 
 #[test]
 fn creative_right_panel_layout_pagination_and_hit_testing() {
-    use emi_core::creative_panel::{
-        compute_creative_panel_layout, hit_test_creative_panel, CreativePanelHit,
-    };
+    use emi_core::creative_panel::{CreativePanelHit, compute_creative_panel_layout, hit_test_creative_panel};
 
     let creative_rect = [221.0, 90.0, 198.0, 180.0];
     let cl = compute_creative_panel_layout(500, 0, 640.0, 360.0, creative_rect).unwrap();
@@ -1376,23 +1292,14 @@ fn creative_right_panel_layout_pagination_and_hit_testing() {
     assert!(cl.panel[0] + cl.panel[2] <= 640.0 - 4.0);
     assert!(cl.columns >= 8);
     assert!(cl.page_count >= 2);
-    assert_eq!(
-        hit_test_creative_panel(&cl, cl.prev_btn[0] + 2.0, cl.prev_btn[1] + 2.0),
-        CreativePanelHit::PrevPage
-    );
-    assert_eq!(
-        hit_test_creative_panel(&cl, cl.next_btn[0] + 2.0, cl.next_btn[1] + 2.0),
-        CreativePanelHit::NextPage
-    );
+    assert_eq!(hit_test_creative_panel(&cl, cl.prev_btn[0] + 2.0, cl.prev_btn[1] + 2.0), CreativePanelHit::PrevPage);
+    assert_eq!(hit_test_creative_panel(&cl, cl.next_btn[0] + 2.0, cl.next_btn[1] + 2.0), CreativePanelHit::NextPage);
     assert_eq!(
         hit_test_creative_panel(&cl, cl.search_box[0] + 8.0, cl.search_box[1] + 4.0),
         CreativePanelHit::SearchBox
     );
     let s0 = &cl.slots[0];
-    assert_eq!(
-        hit_test_creative_panel(&cl, s0.rect[0] + 4.0, s0.rect[1] + 4.0),
-        CreativePanelHit::Slot(0)
-    );
+    assert_eq!(hit_test_creative_panel(&cl, s0.rect[0] + 4.0, s0.rect[1] + 4.0), CreativePanelHit::Slot(0));
     assert_eq!(hit_test_creative_panel(&cl, 100.0, 100.0), CreativePanelHit::Outside);
 }
 
@@ -1444,17 +1351,10 @@ fn all_translation_files_are_valid_and_match_english_keys() {
         "it_it.json",
     ];
     for file in expected_langs {
-        let text = std::fs::read_to_string(lang_dir.join(file))
-            .unwrap_or_else(|e| panic!("missing {file}: {e}"));
+        let text = std::fs::read_to_string(lang_dir.join(file)).unwrap_or_else(|e| panic!("missing {file}: {e}"));
         let keys = parse_keys(&text);
         let missing: Vec<_> = en_keys.difference(&keys).collect();
         let extra: Vec<_> = keys.difference(&en_keys).collect();
-        assert!(
-            missing.is_empty() && extra.is_empty(),
-            "{file} mismatch: missing={missing:?}, extra={extra:?}"
-        );
+        assert!(missing.is_empty() && extra.is_empty(), "{file} mismatch: missing={missing:?}, extra={extra:?}");
     }
 }
-
-
-

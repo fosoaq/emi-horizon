@@ -5,7 +5,7 @@
 
 use std::collections::HashSet;
 
-use crate::model::{format_mod_name, ItemEntry, LootDrop, RecipeCategory, RecipeEntry, RecipeKind};
+use crate::model::{ItemEntry, LootDrop, RecipeCategory, RecipeEntry, RecipeKind, format_mod_name};
 
 /// Parsed loot table summary ready to be converted into a `RecipeEntry`.
 #[derive(Clone, Debug, PartialEq)]
@@ -18,11 +18,7 @@ pub struct ParsedLootTable {
 }
 
 fn canonical_id(id: &str) -> String {
-    if id.contains(':') {
-        id.to_owned()
-    } else {
-        format!("minecraft:{id}")
-    }
+    if id.contains(':') { id.to_owned() } else { format!("minecraft:{id}") }
 }
 
 /// Classify a loot table id (`minecraft:blocks/diamond_ore`, `minecraft:entities/zombie`,
@@ -34,34 +30,18 @@ pub fn classify_loot_table(id: &str) -> Option<(RecipeCategory, String, ItemEntr
             return None;
         }
         let item_id = format!("{ns}:{block_name}");
-        return Some((
-            RecipeCategory::BlockDrops,
-            format_mod_name(block_name),
-            ItemEntry::plain(item_id),
-        ));
+        return Some((RecipeCategory::BlockDrops, format_mod_name(block_name), ItemEntry::plain(item_id)));
     }
     if let Some(mob_name) = path.strip_prefix("entities/") {
         if mob_name.contains('/') {
             return None;
         }
         let egg_id = format!("{ns}:{mob_name}_spawn_egg");
-        return Some((
-            RecipeCategory::MobDrops,
-            format_mod_name(mob_name),
-            ItemEntry::plain(egg_id),
-        ));
+        return Some((RecipeCategory::MobDrops, format_mod_name(mob_name), ItemEntry::plain(egg_id)));
     }
     if let Some(chest_name) = path.strip_prefix("chests/") {
-        let pretty = chest_name
-            .split('/')
-            .map(format_mod_name)
-            .collect::<Vec<_>>()
-            .join(" / ");
-        return Some((
-            RecipeCategory::ChestLoot,
-            pretty,
-            ItemEntry::plain("minecraft:chest"),
-        ));
+        let pretty = chest_name.split('/').map(format_mod_name).collect::<Vec<_>>().join(" / ");
+        return Some((RecipeCategory::ChestLoot, pretty, ItemEntry::plain("minecraft:chest")));
     }
     None
 }
@@ -126,13 +106,7 @@ pub fn parse_loot_table_json(table_id: &str, json: &str) -> Option<ParsedLootTab
         return None;
     }
 
-    Some(ParsedLootTable {
-        id: table_id.to_owned(),
-        category,
-        source_label,
-        source_icon,
-        drops,
-    })
+    Some(ParsedLootTable { id: table_id.to_owned(), category, source_label, source_icon, drops })
 }
 
 fn find_enclosing_brace_open(bytes: &[u8], from: usize) -> Option<usize> {
@@ -176,9 +150,7 @@ fn find_enclosing_brace_close(bytes: &[u8], from: usize) -> Option<usize> {
 fn extract_chance(obj: &str) -> Option<f32> {
     let idx = obj.find("\"chance\"")?;
     let rest = obj[idx + "\"chance\"".len()..].trim_start().strip_prefix(':')?.trim_start();
-    let num_end = rest
-        .find(|c: char| !c.is_ascii_digit() && c != '.' && c != '-')
-        .unwrap_or(rest.len());
+    let num_end = rest.find(|c: char| !c.is_ascii_digit() && c != '.' && c != '-').unwrap_or(rest.len());
     let val: f32 = rest[..num_end].parse().ok()?;
     (val > 0.0 && val <= 1.0).then_some(val)
 }

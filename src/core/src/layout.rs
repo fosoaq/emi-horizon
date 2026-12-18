@@ -47,19 +47,9 @@ pub enum RecipeScreenState {
     /// Standard EMI Recipe Screen (category tabs, paged recipes, workstations).
     /// When `resolve_target` is `Some`, each recipe displays a `✓` Select button to assign that
     /// recipe inside the parent Recipe Tree (matching `RecipeScreen.resolve`).
-    Recipes {
-        tabs: Vec<CategoryTab>,
-        tab: usize,
-        tab_page: usize,
-        page: usize,
-        resolve_target: Option<ResolveTarget>,
-    },
+    Recipes { tabs: Vec<CategoryTab>, tab: usize, tab_page: usize, page: usize, resolve_target: Option<ResolveTarget> },
     /// EMI Recipe Tree / Bill of Materials view for a specific recipe.
-    Bom {
-        recipe: RecipeEntry,
-        batches: u32,
-        resolutions: TreeResolutions,
-    },
+    Bom { recipe: RecipeEntry, batches: u32, resolutions: TreeResolutions },
 }
 
 impl RecipeScreenState {
@@ -75,21 +65,11 @@ impl RecipeScreenState {
         if tabs.is_empty() {
             return None;
         }
-        Some(Self::Recipes {
-            tabs,
-            tab: 0,
-            tab_page: 0,
-            page: 0,
-            resolve_target: Some(target),
-        })
+        Some(Self::Recipes { tabs, tab: 0, tab_page: 0, page: 0, resolve_target: Some(target) })
     }
 
     pub fn bom(recipe: RecipeEntry) -> Self {
-        Self::Bom {
-            recipe,
-            batches: 1,
-            resolutions: TreeResolutions::default(),
-        }
+        Self::Bom { recipe, batches: 1, resolutions: TreeResolutions::default() }
     }
 
     /// Switch tab with wrapping (matching `RecipeScreen.setPage`), snapping `tab_page` when tab moves.
@@ -395,36 +375,27 @@ pub fn compute_layout_with_station(
     open_station: Option<StationMenu>,
 ) -> ScreenLayout {
     match state {
-        RecipeScreenState::Recipes { tabs, tab, tab_page, page, resolve_target } => {
-            compute_recipes_layout(
-                tabs,
-                *tab,
-                *tab_page,
-                *page,
-                resolve_target.as_ref(),
-                screen_w,
-                screen_h,
-                right_panel_left,
-                open_station,
-            )
-        }
-        RecipeScreenState::Bom { recipe, batches, resolutions } => compute_bom_layout(
-            recipe,
-            *batches,
-            resolutions,
-            bom_report,
+        RecipeScreenState::Recipes { tabs, tab, tab_page, page, resolve_target } => compute_recipes_layout(
+            tabs,
+            *tab,
+            *tab_page,
+            *page,
+            resolve_target.as_ref(),
             screen_w,
             screen_h,
             right_panel_left,
+            open_station,
         ),
+        RecipeScreenState::Bom { recipe, batches, resolutions } => {
+            compute_bom_layout(recipe, *batches, resolutions, bom_report, screen_w, screen_h, right_panel_left)
+        }
     }
 }
 
 fn recipe_can_fill(recipe: &RecipeEntry, open_station: Option<StationMenu>) -> bool {
     recipe.transferable
-        || open_station.is_some_and(|station| {
-            !station.is_crafting_grid() && station.supports_category(&recipe.category)
-        })
+        || open_station
+            .is_some_and(|station| !station.is_crafting_grid() && station.supports_category(&recipe.category))
 }
 
 fn compute_recipes_layout(
@@ -447,11 +418,7 @@ fn compute_recipes_layout(
         .recipes
         .iter()
         .map(|r| {
-            let has_btn = if resolving {
-                r.supports_tree
-            } else {
-                recipe_can_fill(r, open_station) || r.supports_tree
-            };
+            let has_btn = if resolving { r.supports_tree } else { recipe_can_fill(r, open_station) || r.supports_tree };
             let extra = if has_btn { 18.0 } else { 0.0 };
             r.display_width() + extra
         })
@@ -528,9 +495,8 @@ fn compute_recipes_layout(
     };
 
     // In resolution-picker mode for a non-root node, provide a compact "Raw" button on the bottom-right.
-    let resolve_raw_button = resolve_target
-        .filter(|t| !t.is_root)
-        .map(|_| [x + bg_w - 46.0, y + bg_h - 19.0, 40.0, 13.0]);
+    let resolve_raw_button =
+        resolve_target.filter(|t| !t.is_root).map(|_| [x + bg_w - 46.0, y + bg_h - 19.0, 40.0, 13.0]);
 
     // Bake pages inside vertical recipe space (`RecipeTab.getVerticalRecipeSpace`).
     let mut recipe_space = bg_h - 46.0;
@@ -559,15 +525,7 @@ fn compute_recipes_layout(
     if let Some(indices) = pages.get(page_index) {
         for &recipe_idx in indices {
             let recipe = &current_tab.recipes[recipe_idx];
-            let block = layout_recipe_block(
-                recipe_idx,
-                recipe,
-                x + 8.0,
-                ry,
-                inner_w,
-                resolving,
-                open_station,
-            );
+            let block = layout_recipe_block(recipe_idx, recipe, x + 8.0, ry, inner_w, resolving, open_station);
             ry += recipe.display_height() + RECIPE_PADDING;
             recipe_blocks.push(block);
         }
@@ -648,14 +606,9 @@ fn layout_recipe_block(
                     grid[i].clone(),
                 ));
             }
-            decorations.push(DecorationLayout::Arrow {
-                rect: [ox + 60.0, oy + 19.0, 24.0, 16.0],
-                tooltip: None,
-            });
+            decorations.push(DecorationLayout::Arrow { rect: [ox + 60.0, oy + 19.0, 24.0, 16.0], tooltip: None });
             if *shapeless {
-                decorations.push(DecorationLayout::Shapeless {
-                    rect: [ox + 96.0, oy + 1.0, 10.0, 9.0],
-                });
+                decorations.push(DecorationLayout::Shapeless { rect: [ox + 96.0, oy + 1.0, 10.0, 9.0] });
             }
             slots.push(SlotLayout::item_slot(
                 [ox + 92.0, oy + 14.0, LARGE_SLOT_SIZE, LARGE_SLOT_SIZE],
@@ -685,15 +638,10 @@ fn layout_recipe_block(
                 Some(0),
                 input.clone(),
             ));
-            decorations.push(DecorationLayout::Flame {
-                rect: [ox + 2.0, oy + 24.0, 14.0, 14.0],
-                infini_burn: *infini_burn,
-            });
+            decorations
+                .push(DecorationLayout::Flame { rect: [ox + 2.0, oy + 24.0, 14.0, 14.0], infini_burn: *infini_burn });
             let time_tip = ticks.map(|t| format!("{:.1}s", t as f32 / 20.0));
-            decorations.push(DecorationLayout::Arrow {
-                rect: [ox + 24.0, oy + 5.0, 24.0, 16.0],
-                tooltip: time_tip,
-            });
+            decorations.push(DecorationLayout::Arrow { rect: [ox + 24.0, oy + 5.0, 24.0, 16.0], tooltip: time_tip });
             if let Some(xp) = experience.filter(|v| *v > 0.0) {
                 let xp_str = if (xp - xp.round()).abs() < 0.005 {
                     format!("{} XP", xp.round() as i32)
@@ -727,10 +675,7 @@ fn layout_recipe_block(
                 Some(0),
                 input.clone(),
             ));
-            decorations.push(DecorationLayout::Arrow {
-                rect: [ox + 26.0, oy + 1.0, 24.0, 16.0],
-                tooltip: None,
-            });
+            decorations.push(DecorationLayout::Arrow { rect: [ox + 26.0, oy + 1.0, 24.0, 16.0], tooltip: None });
             slots.push(SlotLayout::item_slot(
                 [ox + 58.0, oy, SLOT_SIZE, SLOT_SIZE],
                 [ox + 59.0, oy + 1.0],
@@ -763,10 +708,7 @@ fn layout_recipe_block(
                     slot_stacks.clone(),
                 ));
             }
-            decorations.push(DecorationLayout::Arrow {
-                rect: [ox + 62.0, oy + 1.0, 24.0, 16.0],
-                tooltip: None,
-            });
+            decorations.push(DecorationLayout::Arrow { rect: [ox + 62.0, oy + 1.0, 24.0, 16.0], tooltip: None });
             slots.push(SlotLayout::item_slot(
                 [ox + 94.0, oy, SLOT_SIZE, SLOT_SIZE],
                 [ox + 95.0, oy + 1.0],
@@ -803,9 +745,7 @@ fn layout_recipe_block(
                 Some(1),
                 reagent.clone(),
             ));
-            decorations.push(DecorationLayout::BrewingArrow {
-                rect: [ox + 44.0, oy + 10.0, 24.0, 16.0],
-            });
+            decorations.push(DecorationLayout::BrewingArrow { rect: [ox + 44.0, oy + 10.0, 24.0, 16.0] });
             slots.push(SlotLayout::item_slot(
                 [ox + 72.0, oy + 5.0, LARGE_SLOT_SIZE, LARGE_SLOT_SIZE],
                 [ox + 77.0, oy + 10.0],
@@ -866,10 +806,7 @@ fn layout_recipe_block(
             } else {
                 cur_x += 4.0;
             }
-            decorations.push(DecorationLayout::Arrow {
-                rect: [cur_x, oy + 2.0, 24.0, 16.0],
-                tooltip: None,
-            });
+            decorations.push(DecorationLayout::Arrow { rect: [cur_x, oy + 2.0, 24.0, 16.0], tooltip: None });
             let mut out_x = cur_x + 28.0;
             if let Some(item) = output_item {
                 slots.push(SlotLayout::item_slot(
@@ -903,10 +840,8 @@ fn layout_recipe_block(
                 vec![input.clone()],
             ));
             let pct = format!("{}%", (chance * 100.0).round() as i32);
-            decorations.push(DecorationLayout::Arrow {
-                rect: [ox + 22.0, oy + 2.0, 24.0, 16.0],
-                tooltip: Some(pct.clone()),
-            });
+            decorations
+                .push(DecorationLayout::Arrow { rect: [ox + 22.0, oy + 2.0, 24.0, 16.0], tooltip: Some(pct.clone()) });
             slots.push(SlotLayout::item_slot(
                 [ox + 50.0, oy + 1.0, SLOT_SIZE, SLOT_SIZE],
                 [ox + 51.0, oy + 2.0],
@@ -915,11 +850,7 @@ fn layout_recipe_block(
                 None,
                 vec![ItemEntry::plain("minecraft:bone_meal")],
             ));
-            decorations.push(DecorationLayout::Text {
-                pos: [ox + 72.0, oy + 6.0],
-                text: pct,
-                color: 0xFF286828,
-            });
+            decorations.push(DecorationLayout::Text { pos: [ox + 72.0, oy + 6.0], text: pct, color: 0xFF286828 });
         }
         RecipeKind::Fuel { item, burn_ticks } => {
             slots.push(SlotLayout::item_slot(
@@ -930,10 +861,7 @@ fn layout_recipe_block(
                 Some(0),
                 vec![item.clone()],
             ));
-            decorations.push(DecorationLayout::Flame {
-                rect: [ox + 22.0, oy + 3.0, 14.0, 14.0],
-                infini_burn: false,
-            });
+            decorations.push(DecorationLayout::Flame { rect: [ox + 22.0, oy + 3.0, 14.0, 14.0], infini_burn: false });
             let items = *burn_ticks as f32 / 200.0;
             let secs = *burn_ticks as f32 / 20.0;
             let label = if (items - items.round()).abs() < 0.01 {
@@ -941,11 +869,7 @@ fn layout_recipe_block(
             } else {
                 format!("{items:.2} items ({secs:.1}s)")
             };
-            decorations.push(DecorationLayout::Text {
-                pos: [ox + 40.0, oy + 6.0],
-                text: label,
-                color: 0xFF404040,
-            });
+            decorations.push(DecorationLayout::Text { pos: [ox + 40.0, oy + 6.0], text: label, color: 0xFF404040 });
         }
         RecipeKind::Loot { source_label, source_icon, drops } => {
             slots.push(SlotLayout::item_slot(
@@ -1009,10 +933,7 @@ fn layout_recipe_block(
                 }
             }
             let mid_y = oy + ((h as f32 * SLOT_SIZE - 16.0) / 2.0).floor().max(0.0);
-            decorations.push(DecorationLayout::Arrow {
-                rect: [in_end_x + 3.0, mid_y, 24.0, 16.0],
-                tooltip: None,
-            });
+            decorations.push(DecorationLayout::Arrow { rect: [in_end_x + 3.0, mid_y, 24.0, 16.0], tooltip: None });
             let mut out_x = in_end_x + 30.0;
             for out in outputs.iter().take(4) {
                 slots.push(SlotLayout::item_slot(
@@ -1090,11 +1011,7 @@ fn subtree_units(node: &TreeNode, max_depth: usize, depth: usize) -> usize {
     if node.children.is_empty() || depth >= max_depth {
         return 1;
     }
-    node.children
-        .iter()
-        .map(|c| subtree_units(c, max_depth, depth + 1))
-        .sum::<usize>()
-        .max(1)
+    node.children.iter().map(|c| subtree_units(c, max_depth, depth + 1)).sum::<usize>().max(1)
 }
 
 /// Tree height in levels (1 = root only).
@@ -1102,12 +1019,7 @@ fn subtree_depth(node: &TreeNode, max_depth: usize, depth: usize) -> usize {
     if node.children.is_empty() || depth >= max_depth {
         return 1;
     }
-    1 + node
-        .children
-        .iter()
-        .map(|c| subtree_depth(c, max_depth, depth + 1))
-        .max()
-        .unwrap_or(0)
+    1 + node.children.iter().map(|c| subtree_depth(c, max_depth, depth + 1)).max().unwrap_or(0)
 }
 
 /// Recursively place `TreeNodeLayout` boxes and orthogonal connector edges inside `[x0, x1]`.
@@ -1195,9 +1107,7 @@ fn compute_bom_layout(
     right_panel_left: Option<f32>,
 ) -> ScreenLayout {
     let max_tree_depth = 3usize;
-    let tree_units = bom_report
-        .map(|r| subtree_units(&r.tree, max_tree_depth, 0))
-        .unwrap_or(1);
+    let tree_units = bom_report.map(|r| subtree_units(&r.tree, max_tree_depth, 0)).unwrap_or(1);
     let desired_w = (tree_units as f32 * 26.0 + 24.0).clamp(206.0, 272.0);
     let panel = compute_window_rect(screen_w, screen_h, desired_w, right_panel_left);
     let [x, y, bg_w, bg_h] = panel;
@@ -1205,16 +1115,12 @@ fn compute_bom_layout(
     let inner_w = bg_w - 16.0;
     let cols = ((inner_w / SLOT_SIZE).floor() as usize).max(1);
 
-    let has_custom = !resolutions.recipes.is_empty()
-        || !resolutions.substitutions.is_empty()
-        || !resolutions.collapsed.is_empty();
+    let has_custom =
+        !resolutions.recipes.is_empty() || !resolutions.substitutions.is_empty() || !resolutions.collapsed.is_empty();
 
     let back_button = [x + 5.0, y + 5.0, 12.0, 12.0];
     let (category_bar, reset_button) = if has_custom {
-        (
-            [x + 19.0, y + 5.0, bg_w - 38.0, 12.0],
-            Some([x + bg_w - 17.0, y + 5.0, 12.0, 12.0]),
-        )
+        ([x + 19.0, y + 5.0, bg_w - 38.0, 12.0], Some([x + bg_w - 17.0, y + 5.0, 12.0, 12.0]))
     } else {
         ([x + 19.0, y + 5.0, bg_w - 24.0, 12.0], None)
     };
@@ -1263,10 +1169,7 @@ fn compute_bom_layout(
         if let Some(first) = tree_nodes.first() {
             root_slot = first.rect;
         }
-        tree_nodes
-            .iter()
-            .map(|n| n.rect[1] + n.rect[3])
-            .fold(tree_top + SLOT_SIZE, f32::max)
+        tree_nodes.iter().map(|n| n.rect[1] + n.rect[3]).fold(tree_top + SLOT_SIZE, f32::max)
     } else {
         tree_top + SLOT_SIZE
     };
@@ -1450,11 +1353,7 @@ pub fn hit_test(layout: &ScreenLayout, mx: f32, my: f32) -> HitTarget {
                 return HitTarget::BomItem(item.clone());
             }
         }
-        return if rect_contains(layout.panel, mx, my) {
-            HitTarget::PanelBody
-        } else {
-            HitTarget::Outside
-        };
+        return if rect_contains(layout.panel, mx, my) { HitTarget::PanelBody } else { HitTarget::Outside };
     }
 
     if layout.resolve_raw_button.is_some_and(|r| rect_contains(r, mx, my)) {
@@ -1487,10 +1386,7 @@ pub fn hit_test(layout: &ScreenLayout, mx: f32, my: f32) -> HitTarget {
         }
         if let Some(r) = block.fill_button.filter(|r| rect_contains(*r, mx, my)) {
             let _ = r;
-            return HitTarget::FillButton {
-                recipe_index: block.recipe_index,
-                recipe_id: block.recipe_id.clone(),
-            };
+            return HitTarget::FillButton { recipe_index: block.recipe_index, recipe_id: block.recipe_id.clone() };
         }
         if let Some(r) = block.tree_button.filter(|r| rect_contains(*r, mx, my)) {
             let _ = r;
@@ -1521,9 +1417,5 @@ pub fn hit_test(layout: &ScreenLayout, mx: f32, my: f32) -> HitTarget {
         }
     }
 
-    if rect_contains(layout.panel, mx, my) {
-        HitTarget::PanelBody
-    } else {
-        HitTarget::Outside
-    }
+    if rect_contains(layout.panel, mx, my) { HitTarget::PanelBody } else { HitTarget::Outside }
 }
