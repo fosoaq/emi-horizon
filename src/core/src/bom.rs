@@ -215,8 +215,7 @@ impl<'a> TreeCalculator<'a> {
 
     fn add_cost(&mut self, key: StackKey, amount: u32) {
         if amount > 0 {
-            *self.costs.entry(key).or_insert(0) =
-                self.costs.get(&key).copied().unwrap_or(0).saturating_add(amount);
+            *self.costs.entry(key).or_insert(0) = self.costs.get(&key).copied().unwrap_or(0).saturating_add(amount);
         }
     }
 
@@ -229,10 +228,7 @@ impl<'a> TreeCalculator<'a> {
         if slot.is_empty() {
             return None;
         }
-        let default_entry = slot
-            .iter()
-            .find(|s| s.id.starts_with("minecraft:oak_"))
-            .unwrap_or(&slot[0]);
+        let default_entry = slot.iter().find(|s| s.id.starts_with("minecraft:oak_")).unwrap_or(&slot[0]);
         let default_key = default_entry.identity();
 
         // Check explicit user substitution for this slot's canonical key.
@@ -241,10 +237,7 @@ impl<'a> TreeCalculator<'a> {
                 return Some((found.clone(), default_key));
             }
         }
-        if let Some(carried) = slot
-            .iter()
-            .find(|s| self.remainders.get(&s.identity()).is_some_and(|n| *n > 0))
-        {
+        if let Some(carried) = slot.iter().find(|s| self.remainders.get(&s.identity()).is_some_and(|n| *n > 0)) {
             return Some((carried.clone(), default_key));
         }
         Some((default_entry.clone(), default_key))
@@ -264,12 +257,7 @@ impl<'a> TreeCalculator<'a> {
                     order.push(key.clone());
                     map.insert(
                         key.clone(),
-                        AggregatedInput {
-                            chosen_key: key,
-                            default_key,
-                            per_batch: count,
-                            alternatives: slot.to_vec(),
-                        },
+                        AggregatedInput { chosen_key: key, default_key, per_batch: count, alternatives: slot.to_vec() },
                     );
                 }
             }
@@ -304,13 +292,7 @@ impl<'a> TreeCalculator<'a> {
         let mut children = Vec::new();
         for inp in inputs {
             let total_needed = inp.per_batch.saturating_mul(batches);
-            let child = self.expand_item(
-                inp.chosen_key,
-                inp.default_key,
-                total_needed,
-                inp.alternatives,
-                &mut path,
-            );
+            let child = self.expand_item(inp.chosen_key, inp.default_key, total_needed, inp.alternatives, &mut path);
             children.push(child);
         }
         path.pop();
@@ -370,12 +352,8 @@ impl<'a> TreeCalculator<'a> {
         let need = requested - reused;
 
         let explicit = self.resolutions.recipes.get(&key);
-        let custom_resolved = explicit.is_some()
-            || self
-                .resolutions
-                .substitutions
-                .get(&slot_key)
-                .is_some_and(|s| *s == key);
+        let custom_resolved =
+            explicit.is_some() || self.resolutions.substitutions.get(&slot_key).is_some_and(|s| *s == key);
 
         if need == 0 {
             // Fully covered by leftover/inventory: still check if a recipe is assigned for metadata,
@@ -400,10 +378,9 @@ impl<'a> TreeCalculator<'a> {
         let recipe = if path.len() < 8 && self.budget > 0 {
             match explicit {
                 Some(NodeResolution::Raw) => None,
-                Some(NodeResolution::Recipe(rec_id)) => self
-                    .index
-                    .get_by_id(rec_id)
-                    .filter(|r| !self.causes_cycle(r, &key.id, path)),
+                Some(NodeResolution::Recipe(rec_id)) => {
+                    self.index.get_by_id(rec_id).filter(|r| !self.causes_cycle(r, &key.id, path))
+                }
                 None => {
                     if key.components.is_empty() && !is_natural_base(&key.id) {
                         self.choose_sub_recipe(&key.id, path)
@@ -477,10 +454,7 @@ impl<'a> TreeCalculator<'a> {
     fn causes_cycle(&self, recipe: &RecipeEntry, item_id: &str, path: &[StackKey]) -> bool {
         let inputs = recipe.input_slots();
         inputs.is_empty()
-            || inputs.iter().any(|slot| {
-                slot.iter()
-                    .all(|s| s.id == item_id || path.iter().any(|p| p.id == s.id))
-            })
+            || inputs.iter().any(|slot| slot.iter().all(|s| s.id == item_id || path.iter().any(|p| p.id == s.id)))
     }
 
     /// Choose the cleanest non-cyclic crafting recipe for `item_id`:
@@ -507,14 +481,11 @@ impl<'a> TreeCalculator<'a> {
         // Prefer recipes using an item we already have, else prefer natural base inputs (like logs),
         // else deterministic by id.
         candidates.sort_by_key(|r| {
-            let has_carried = r.input_slots().iter().any(|slot| {
-                slot.iter()
-                    .any(|s| self.remainders.get(&s.identity()).is_some_and(|n| *n > 0))
-            });
-            let uses_base = r
+            let has_carried = r
                 .input_slots()
                 .iter()
-                .all(|slot| slot.iter().any(|s| is_natural_base(&s.id)));
+                .any(|slot| slot.iter().any(|s| self.remainders.get(&s.identity()).is_some_and(|n| *n > 0)));
+            let uses_base = r.input_slots().iter().all(|slot| slot.iter().any(|s| is_natural_base(&s.id)));
             (!has_carried, !uses_base, r.id.clone())
         });
         candidates.into_iter().next()
@@ -556,13 +527,7 @@ pub fn compute_bom(
     batches: u32,
     inventory: &HashMap<StackKey, u32>,
 ) -> Option<BomReport> {
-    compute_bom_with_resolutions(
-        index,
-        target_recipe,
-        batches,
-        inventory,
-        &TreeResolutions::default(),
-    )
+    compute_bom_with_resolutions(index, target_recipe, batches, inventory, &TreeResolutions::default())
 }
 
 /// Compute a full Bill of Materials honoring explicit `resolutions` (alternative recipes, raw
@@ -594,11 +559,8 @@ pub fn compute_bom_with_resolutions(
         sorted_entries(counted.costs)
     };
 
-    let ideal_batch = if leftovers.is_empty() {
-        batches
-    } else {
-        find_ideal_batch(index, target_recipe, resolutions, inventory)
-    };
+    let ideal_batch =
+        if leftovers.is_empty() { batches } else { find_ideal_batch(index, target_recipe, resolutions, inventory) };
 
     Some(BomReport {
         root: ItemEntry::with_components(root.id, output_count, root.components),

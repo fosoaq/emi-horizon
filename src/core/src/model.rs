@@ -63,11 +63,7 @@ impl StackKey {
 
     /// Serialize to a single line for `favorites.txt`.
     pub fn to_line(&self) -> String {
-        if self.components.is_empty() {
-            self.id.clone()
-        } else {
-            format!("{}{}", self.id, self.components)
-        }
+        if self.components.is_empty() { self.id.clone() } else { format!("{}{}", self.id, self.components) }
     }
 
     /// Parse a single line from `favorites.txt` (compatible with legacy plain-id lines).
@@ -145,11 +141,7 @@ pub enum RecipeCategory {
     BlockDrops,
     MobDrops,
     ChestLoot,
-    Modded {
-        kind: String,
-        icon: String,
-        name: String,
-    },
+    Modded { kind: String, icon: String, name: String },
     Tag,
 }
 
@@ -232,14 +224,8 @@ impl RecipeCategory {
             Self::Smithing => vec!["minecraft:smithing_table".into()],
             Self::Brewing => vec!["minecraft:brewing_stand".into()],
             Self::Composting => vec!["minecraft:composter".into()],
-            Self::Fuel => vec![
-                "minecraft:furnace".into(),
-                "minecraft:blast_furnace".into(),
-                "minecraft:smoker".into(),
-            ],
-            Self::WorldInteraction | Self::BlockDrops | Self::MobDrops | Self::ChestLoot | Self::Tag => {
-                Vec::new()
-            }
+            Self::Fuel => vec!["minecraft:furnace".into(), "minecraft:blast_furnace".into(), "minecraft:smoker".into()],
+            Self::WorldInteraction | Self::BlockDrops | Self::MobDrops | Self::ChestLoot | Self::Tag => Vec::new(),
             Self::Modded { icon, .. } => vec![icon.clone()],
         }
     }
@@ -298,25 +284,11 @@ impl PartialOrd for RecipeCategory {
 #[derive(Clone, Debug, PartialEq)]
 pub enum RecipeKind {
     /// 3x3 crafting grid (always 9 slots, padded & centered like `EmiCraftingRecipe`).
-    Crafting {
-        slots: [Vec<ItemEntry>; 9],
-        output: ItemEntry,
-        shapeless: bool,
-        note: String,
-    },
+    Crafting { slots: [Vec<ItemEntry>; 9], output: ItemEntry, shapeless: bool, note: String },
     /// Furnace / Blast Furnace / Smoker / Campfire cooking (`EmiCookingRecipe`).
-    Cooking {
-        input: Vec<ItemEntry>,
-        output: ItemEntry,
-        ticks: Option<u32>,
-        experience: Option<f32>,
-        infini_burn: bool,
-    },
+    Cooking { input: Vec<ItemEntry>, output: ItemEntry, ticks: Option<u32>, experience: Option<f32>, infini_burn: bool },
     /// Stonecutter (`EmiStonecuttingRecipe`).
-    Stonecutting {
-        input: Vec<ItemEntry>,
-        output: ItemEntry,
-    },
+    Stonecutting { input: Vec<ItemEntry>, output: ItemEntry },
     /// Smithing Table (`EmiSmithingRecipe`).
     Smithing {
         template: Vec<ItemEntry>,
@@ -326,11 +298,7 @@ pub enum RecipeKind {
         note: String,
     },
     /// Brewing Stand (`EmiBrewingRecipe`).
-    Brewing {
-        bottle: Vec<ItemEntry>,
-        reagent: Vec<ItemEntry>,
-        output: ItemEntry,
-    },
+    Brewing { bottle: Vec<ItemEntry>, reagent: Vec<ItemEntry>, output: ItemEntry },
     /// World interaction / fluid container recipe (`EmiWorldInteractionRecipe`).
     WorldInteraction {
         left_items: Vec<ItemEntry>,
@@ -342,21 +310,11 @@ pub enum RecipeKind {
         note: String,
     },
     /// Composter recipe (`EmiCompostingRecipe`): input item -> bone meal with chance `0.0..=1.0`.
-    Composting {
-        input: ItemEntry,
-        chance: f32,
-    },
+    Composting { input: ItemEntry, chance: f32 },
     /// Furnace fuel entry (`EmiFuelRecipe`): item + burn duration in game ticks.
-    Fuel {
-        item: ItemEntry,
-        burn_ticks: u32,
-    },
+    Fuel { item: ItemEntry, burn_ticks: u32 },
     /// Loot table view (Block Drops, Mob Drops, Chest Loot).
-    Loot {
-        source_label: String,
-        source_icon: ItemEntry,
-        drops: Vec<LootDrop>,
-    },
+    Loot { source_label: String, source_icon: ItemEntry, drops: Vec<LootDrop> },
     /// Modded / unknown recipe type laid out as a compact grid (+ optional fluid tanks) -> outputs.
     Generic {
         width: usize,
@@ -368,10 +326,7 @@ pub enum RecipeKind {
         note: String,
     },
     /// Tag membership view (`EmiTagRecipe`): tag name and member stacks (no crafting arrow).
-    Tag {
-        tag_name: String,
-        members: Vec<ItemEntry>,
-    },
+    Tag { tag_name: String, members: Vec<ItemEntry> },
 }
 
 /// One indexed recipe ready for lookup, layout, transfer, and BoM expansion.
@@ -472,7 +427,10 @@ impl RecipeEntry {
     }
 
     pub fn matches_output(&self, picked: &ItemEntry) -> bool {
-        if matches!(self.kind, RecipeKind::Composting { .. }) && picked.id == "minecraft:bone_meal" && picked.components.is_empty() {
+        if matches!(self.kind, RecipeKind::Composting { .. })
+            && picked.id == "minecraft:bone_meal"
+            && picked.components.is_empty()
+        {
             return true;
         }
         self.outputs().into_iter().any(|out| out.matches(picked))
@@ -527,12 +485,30 @@ impl RecipeEntry {
     /// Display height in GUI pixels matching EMI's recipe widgets.
     pub fn display_height(&self) -> f32 {
         match &self.kind {
-            RecipeKind::Crafting { note, .. } => if note.is_empty() { 54.0 } else { 65.0 },
+            RecipeKind::Crafting { note, .. } => {
+                if note.is_empty() {
+                    54.0
+                } else {
+                    65.0
+                }
+            }
             RecipeKind::Cooking { .. } => 38.0,
             RecipeKind::Stonecutting { .. } => 18.0,
-            RecipeKind::Smithing { note, .. } => if note.is_empty() { 18.0 } else { 29.0 },
+            RecipeKind::Smithing { note, .. } => {
+                if note.is_empty() {
+                    18.0
+                } else {
+                    29.0
+                }
+            }
             RecipeKind::Brewing { .. } => 36.0,
-            RecipeKind::WorldInteraction { note, .. } => if note.is_empty() { 20.0 } else { 31.0 },
+            RecipeKind::WorldInteraction { note, .. } => {
+                if note.is_empty() {
+                    20.0
+                } else {
+                    31.0
+                }
+            }
             RecipeKind::Composting { .. } => 20.0,
             RecipeKind::Fuel { .. } => 20.0,
             RecipeKind::Loot { drops, .. } => {
@@ -569,10 +545,7 @@ pub fn format_mod_name(namespace: &str) -> String {
         .filter(|word| !word.is_empty())
         .map(|word| {
             let mut chars = word.chars();
-            chars
-                .next()
-                .map(|c| c.to_uppercase().chain(chars).collect::<String>())
-                .unwrap_or_default()
+            chars.next().map(|c| c.to_uppercase().chain(chars).collect::<String>()).unwrap_or_default()
         })
         .collect::<Vec<_>>()
         .join(" ")

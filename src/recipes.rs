@@ -3,17 +3,14 @@
 use std::collections::{BTreeMap, HashMap};
 
 use emi_core::loot::ParsedLootTable;
-use emi_core::model::{
-    format_mod_name, FluidEntry, ItemEntry, RecipeCategory, RecipeEntry, RecipeKind, StackKey,
-};
+use emi_core::model::{FluidEntry, ItemEntry, RecipeCategory, RecipeEntry, RecipeKind, StackKey, format_mod_name};
 use emi_core::recipes::{
-    extract_tag_names, is_vanilla_type, normalize_shaped_grid, normalize_shapeless_grid,
-    RecipeIndex,
+    RecipeIndex, extract_tag_names, is_vanilla_type, normalize_shaped_grid, normalize_shapeless_grid,
 };
-use emi_core::transfer::{plan_station_transfer, SlotSnapshot, StationMenu, TransferStep};
+use emi_core::transfer::{SlotSnapshot, StationMenu, TransferStep, plan_station_transfer};
 use mod_api::{
-    ClientHost, Identifier, Ingredient, ItemKey, ItemStack, MenuClick, MouseButton, Recipe,
-    RecipeRule, RecipeTemplate, Stack,
+    ClientHost, Identifier, Ingredient, ItemKey, ItemStack, MenuClick, MouseButton, Recipe, RecipeRule, RecipeTemplate,
+    Stack,
 };
 
 use crate::tr;
@@ -63,19 +60,12 @@ fn potion_entry(item_id: &str, potion_id: &str) -> ItemEntry {
 }
 
 fn canonical_id(id: &str) -> String {
-    if id.contains(':') {
-        id.to_owned()
-    } else {
-        format!("minecraft:{id}")
-    }
+    if id.contains(':') { id.to_owned() } else { format!("minecraft:{id}") }
 }
 
 fn ingredient_entries(ingredient: &Ingredient) -> Vec<ItemEntry> {
-    let mut ids: Vec<&String> = if ingredient.order.is_empty() {
-        ingredient.items.iter().collect()
-    } else {
-        ingredient.order.iter().collect()
-    };
+    let mut ids: Vec<&String> =
+        if ingredient.order.is_empty() { ingredient.items.iter().collect() } else { ingredient.order.iter().collect() };
     if ingredient.order.is_empty() {
         ids.sort();
     }
@@ -92,13 +82,10 @@ fn template_entry(result: &RecipeTemplate, fallback: &Ingredient) -> Option<Item
     let count = result.count.max(1);
     match &result.item {
         Some(id) => Some(ItemEntry::with_count(canonical_id(id), count)),
-        None => ingredient_entries(fallback)
-            .into_iter()
-            .next()
-            .map(|mut e| {
-                e.count = count;
-                e
-            }),
+        None => ingredient_entries(fallback).into_iter().next().map(|mut e| {
+            e.count = count;
+            e
+        }),
     }
 }
 
@@ -116,7 +103,12 @@ fn json_result_components(recipe: &Recipe) -> String {
     components_of(&entries)
 }
 
-fn rule_entry(host: &dyn ClientHost, ids: &HashMap<ItemKey, String>, recipe: &Recipe, rule: &RecipeRule) -> Option<RecipeEntry> {
+fn rule_entry(
+    host: &dyn ClientHost,
+    ids: &HashMap<ItemKey, String>,
+    recipe: &Recipe,
+    rule: &RecipeRule,
+) -> Option<RecipeEntry> {
     let special = |key: &str, english: &str| tr(host, &format!("special.{key}"), english);
     let make_shapeless = |slots: Vec<Vec<ItemEntry>>, output: Option<ItemEntry>, note: String| -> Option<RecipeEntry> {
         let output = output?;
@@ -126,12 +118,7 @@ fn rule_entry(host: &dyn ClientHost, ids: &HashMap<ItemKey, String>, recipe: &Re
         Some(RecipeEntry {
             id: recipe.id.clone(),
             category: RecipeCategory::Crafting,
-            kind: RecipeKind::Crafting {
-                slots: normalize_shapeless_grid(slots),
-                output,
-                shapeless: true,
-                note,
-            },
+            kind: RecipeKind::Crafting { slots: normalize_shapeless_grid(slots), output, shapeless: true, note },
             transferable: false,
             supports_tree: false,
         })
@@ -313,10 +300,8 @@ fn brewing_entry(host: &dyn ClientHost, recipe: &Recipe) -> Option<RecipeEntry> 
     }
 
     let reagent = json.get("reagent")?;
-    let mut reagents: Vec<ItemEntry> = json_strings!(reagent.get("item"))
-        .into_iter()
-        .map(|id| ItemEntry::plain(canonical_id(&id)))
-        .collect();
+    let mut reagents: Vec<ItemEntry> =
+        json_strings!(reagent.get("item")).into_iter().map(|id| ItemEntry::plain(canonical_id(&id))).collect();
     if reagents.is_empty() {
         reagents = host
             .recipe_ingredient(&reagent.to_string())
@@ -373,11 +358,7 @@ macro_rules! json_fluids {
                             out.push(FluidEntry::new(id, 1000));
                         }
                     } else if let Some(obj) = item.as_object() {
-                        if let Some(raw_id) = obj
-                            .get("id")
-                            .or_else(|| obj.get("fluid"))
-                            .and_then(|v| v.as_str())
-                        {
+                        if let Some(raw_id) = obj.get("id").or_else(|| obj.get("fluid")).and_then(|v| v.as_str()) {
                             let id = canonical_id(raw_id);
                             if id != "minecraft:empty" {
                                 let amount = obj
@@ -397,11 +378,7 @@ macro_rules! json_fluids {
     }};
 }
 
-fn generic_entry(
-    host: &mut dyn ClientHost,
-    ids: &HashMap<ItemKey, String>,
-    recipe: &Recipe,
-) -> Option<RecipeEntry> {
+fn generic_entry(host: &mut dyn ClientHost, ids: &HashMap<ItemKey, String>, recipe: &Recipe) -> Option<RecipeEntry> {
     let inputs: Vec<Vec<ItemEntry>> =
         json_list!(recipe.json, ["ingredients", "ingredient", "inputs", "input", "item_input"].iter())
             .iter()
@@ -411,35 +388,24 @@ fn generic_entry(
             .take(9)
             .collect();
 
-    let fluid_inputs = json_fluids!(
-        recipe.json,
-        ["fluid_inputs", "fluid_input", "fluid_ingredient", "fluid_ingredients"].iter()
-    );
+    let fluid_inputs =
+        json_fluids!(recipe.json, ["fluid_inputs", "fluid_input", "fluid_ingredient", "fluid_ingredients"].iter());
 
-    let mut outputs: Vec<ItemEntry> =
-        json_list!(recipe.json, ["result", "results", "output", "outputs"].iter())
-            .iter()
-            .filter_map(|json| host.recipe_result(json).ok().flatten())
-            .take(4)
-            .filter_map(|stack| item_stack_entry(ids, &stack, String::new()))
-            .collect();
+    let mut outputs: Vec<ItemEntry> = json_list!(recipe.json, ["result", "results", "output", "outputs"].iter())
+        .iter()
+        .filter_map(|json| host.recipe_result(json).ok().flatten())
+        .take(4)
+        .filter_map(|stack| item_stack_entry(ids, &stack, String::new()))
+        .collect();
 
     if outputs.is_empty() {
-        outputs = recipe
-            .results
-            .iter()
-            .filter_map(|s| item_stack_entry(ids, s, String::new()))
-            .collect();
+        outputs = recipe.results.iter().filter_map(|s| item_stack_entry(ids, s, String::new())).collect();
     }
 
-    let fluid_outputs = json_fluids!(
-        recipe.json,
-        ["fluid_outputs", "fluid_output", "fluid_result", "fluid_results"].iter()
-    );
+    let fluid_outputs =
+        json_fluids!(recipe.json, ["fluid_outputs", "fluid_output", "fluid_result", "fluid_results"].iter());
 
-    if (inputs.is_empty() && fluid_inputs.is_empty())
-        || (outputs.is_empty() && fluid_outputs.is_empty())
-    {
+    if (inputs.is_empty() && fluid_inputs.is_empty()) || (outputs.is_empty() && fluid_outputs.is_empty()) {
         return None;
     }
 
@@ -457,25 +423,13 @@ fn generic_entry(
     Some(RecipeEntry {
         id: recipe.id.clone(),
         category: RecipeCategory::Modded { kind: recipe.kind.clone(), icon, name },
-        kind: RecipeKind::Generic {
-            width,
-            height,
-            inputs,
-            fluid_inputs,
-            outputs,
-            fluid_outputs,
-            note: String::new(),
-        },
+        kind: RecipeKind::Generic { width, height, inputs, fluid_inputs, outputs, fluid_outputs, note: String::new() },
         transferable: false,
         supports_tree: false,
     })
 }
 
-fn convert_recipe(
-    host: &mut dyn ClientHost,
-    ids: &HashMap<ItemKey, String>,
-    recipe: &Recipe,
-) -> Option<RecipeEntry> {
+fn convert_recipe(host: &mut dyn ClientHost, ids: &HashMap<ItemKey, String>, recipe: &Recipe) -> Option<RecipeEntry> {
     if let Some(rule) = &recipe.rule {
         return rule_entry(host, ids, recipe, rule);
     }
@@ -487,19 +441,11 @@ fn convert_recipe(
     match RecipeCategory::from_vanilla_kind(&recipe.kind) {
         Some(RecipeCategory::Crafting) => {
             let comps = json_result_components(recipe);
-            let output = recipe
-                .results
-                .first()
-                .and_then(|s| item_stack_entry(ids, s, comps))?;
+            let output = recipe.results.first().and_then(|s| item_stack_entry(ids, s, comps))?;
 
             if is_vanilla_type(json_type, "crafting_shaped") {
-                let pattern: Vec<&str> = recipe
-                    .json
-                    .get("pattern")?
-                    .as_array()?
-                    .iter()
-                    .filter_map(|row| row.as_str())
-                    .collect();
+                let pattern: Vec<&str> =
+                    recipe.json.get("pattern")?.as_array()?.iter().filter_map(|row| row.as_str()).collect();
                 let key = recipe.json.get("key")?.as_object()?;
                 let width = pattern.iter().map(|row| row.chars().count()).max()?.clamp(1, 3);
                 let height = pattern.len().clamp(1, 3);
@@ -546,12 +492,14 @@ fn convert_recipe(
                 })
             }
         }
-        Some(cat @ (RecipeCategory::Smelting | RecipeCategory::Blasting | RecipeCategory::Smoking | RecipeCategory::CampfireCooking)) => {
+        Some(
+            cat @ (RecipeCategory::Smelting
+            | RecipeCategory::Blasting
+            | RecipeCategory::Smoking
+            | RecipeCategory::CampfireCooking),
+        ) => {
             let comps = json_result_components(recipe);
-            let output = recipe
-                .results
-                .first()
-                .and_then(|s| item_stack_entry(ids, s, comps))?;
+            let output = recipe.results.first().and_then(|s| item_stack_entry(ids, s, comps))?;
             let input = recipe.ingredients.first().map(ingredient_entries).unwrap_or_default();
             if input.is_empty() {
                 return None;
@@ -592,10 +540,7 @@ fn add_builtin_world_recipes(
             entries.push(RecipeEntry {
                 id: format!("emi:fuel/{id}"),
                 category: RecipeCategory::Fuel,
-                kind: RecipeKind::Fuel {
-                    item: ItemEntry::plain(id.as_str()),
-                    burn_ticks: ticks as u32,
-                },
+                kind: RecipeKind::Fuel { item: ItemEntry::plain(id.as_str()), burn_ticks: ticks as u32 },
                 transferable: false,
                 supports_tree: false,
             });
@@ -604,10 +549,7 @@ fn add_builtin_world_recipes(
             entries.push(RecipeEntry {
                 id: format!("emi:composting/{id}"),
                 category: RecipeCategory::Composting,
-                kind: RecipeKind::Composting {
-                    input: ItemEntry::plain(id.as_str()),
-                    chance,
-                },
+                kind: RecipeKind::Composting { input: ItemEntry::plain(id.as_str()), chance },
                 transferable: false,
                 supports_tree: false,
             });
@@ -901,10 +843,7 @@ pub fn build_index(
         let Ok(id) = Identifier::try_from(name.clone()) else { continue };
         let Some(key) = tag_host.key(&id) else { continue };
         let items = tag_host.items(key).unwrap_or_default();
-        let member_ids: Vec<String> = items
-            .iter()
-            .filter_map(|k| ids.get(k).cloned())
-            .collect();
+        let member_ids: Vec<String> = items.iter().filter_map(|k| ids.get(k).cloned()).collect();
         if !member_ids.is_empty() {
             tags.insert(name, member_ids);
         }
@@ -939,10 +878,7 @@ pub fn potions(host: &dyn ClientHost, id_to_key: &HashMap<String, ItemKey>) -> V
 
 /// Human-readable display name for an `ItemEntry` (handles potion effect names).
 pub fn display_name(host: &dyn ClientHost, id_to_key: &HashMap<String, ItemKey>, id: &str, components: &str) -> String {
-    let effect = components
-        .split("potion:\"")
-        .nth(1)
-        .and_then(|rest| rest.split('"').next());
+    let effect = components.split("potion:\"").nth(1).and_then(|rest| rest.split('"').next());
     if let Some(effect) = effect {
         let (namespace, path) = id.split_once(':').unwrap_or(("minecraft", id));
         let effect = effect.split_once(':').map_or(effect, |(_, p)| p);
@@ -962,10 +898,7 @@ pub fn display_name(host: &dyn ClientHost, id_to_key: &HashMap<String, ItemKey>,
 /// Snapshot the local player's inventory into a `StackKey -> count` map.
 pub fn inventory_snapshot(host: &dyn ClientHost, ids: &HashMap<ItemKey, String>) -> HashMap<StackKey, u32> {
     let mut have = HashMap::new();
-    let stacks = host
-        .local_player()
-        .and_then(|player| player.inventory(host))
-        .unwrap_or_default();
+    let stacks = host.local_player().and_then(|player| player.inventory(host)).unwrap_or_default();
     for stack in stacks {
         let Some(id) = ids.get(&stack.item()) else { continue };
         *have.entry(StackKey::plain(id)).or_insert(0) += stack.count();
@@ -980,12 +913,7 @@ pub fn resolve_item_stack(
     id_to_key: &HashMap<String, ItemKey>,
     entry: &ItemEntry,
 ) -> Option<ItemStack> {
-    if let Some(potion_id) = entry
-        .components
-        .split("potion:\"")
-        .nth(1)
-        .and_then(|rest| rest.split('"').next())
-    {
+    if let Some(potion_id) = entry.components.split("potion:\"").nth(1).and_then(|rest| rest.split('"').next()) {
         let json = format!(
             "{{\"id\":\"{}\",\"count\":{},\"components\":{{\"minecraft:potion_contents\":{{\"potion\":\"{}\"}}}}}}",
             entry.id,
@@ -1019,13 +947,10 @@ pub fn execute_station_transfer(
     let cursor_empty = menu.carried(host).is_some_and(|c| c.is_none());
     let mut snapshots = Vec::with_capacity(slot_count);
     for idx in 0..slot_count {
-        let item = menu
-            .slot(host, idx)
-            .flatten()
-            .and_then(|stack| {
-                let id = ids.get(&stack.item())?.clone();
-                Some(ItemEntry::with_count(id, stack.count().max(1)))
-            });
+        let item = menu.slot(host, idx).flatten().and_then(|stack| {
+            let id = ids.get(&stack.item())?.clone();
+            Some(ItemEntry::with_count(id, stack.count().max(1)))
+        });
         snapshots.push(SlotSnapshot { item });
     }
 

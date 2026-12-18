@@ -115,21 +115,15 @@ fn station_targets<'a>(
     max: bool,
 ) -> Option<Vec<(usize, &'a [ItemEntry])>> {
     match (station, &recipe.kind) {
-        (
-            StationMenu::Furnace | StationMenu::BlastFurnace | StationMenu::Smoker,
-            RecipeKind::Cooking { input, .. },
-        ) if station.supports_category(&recipe.category) && !input.is_empty() => {
-            Some(vec![(0, input.as_slice())])
-        }
-        (StationMenu::Stonecutter, RecipeKind::Stonecutting { input, .. })
-            if !input.is_empty() =>
+        (StationMenu::Furnace | StationMenu::BlastFurnace | StationMenu::Smoker, RecipeKind::Cooking { input, .. })
+            if station.supports_category(&recipe.category) && !input.is_empty() =>
         {
             Some(vec![(0, input.as_slice())])
         }
-        (
-            StationMenu::Smithing,
-            RecipeKind::Smithing { template, base, addition, .. },
-        ) => {
+        (StationMenu::Stonecutter, RecipeKind::Stonecutting { input, .. }) if !input.is_empty() => {
+            Some(vec![(0, input.as_slice())])
+        }
+        (StationMenu::Smithing, RecipeKind::Smithing { template, base, addition, .. }) => {
             let mut targets = Vec::new();
             if !template.is_empty() {
                 targets.push((0, template.as_slice()));
@@ -216,14 +210,10 @@ pub fn plan_station_transfer(
         }
 
         // Prefer a player slot matching what's already in `target_slot` so they stack cleanly.
-        let src_slot = player_range
-            .clone()
-            .find(|&p| {
-                slot_matches_any(&sim[p], candidates)
-                    && sim[target_slot]
-                        .as_ref()
-                        .is_none_or(|t| sim[p].as_ref().is_some_and(|s| can_stack_together(t, s)))
-            });
+        let src_slot = player_range.clone().find(|&p| {
+            slot_matches_any(&sim[p], candidates)
+                && sim[target_slot].as_ref().is_none_or(|t| sim[p].as_ref().is_some_and(|s| can_stack_together(t, s)))
+        });
 
         let Some(src) = src_slot else {
             // For Shift-click on Brewing Stand, bottles 2 & 3 are optional if at least 1 bottle exists.

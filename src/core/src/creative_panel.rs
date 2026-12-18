@@ -4,7 +4,7 @@
 //! EMI draws its own full-featured right-hand searchable item list beside the creative inventory
 //! using only public screen render & input hooks.
 
-use crate::layout::{rect_contains, wrap_index, SLOT_SIZE};
+use crate::layout::{SLOT_SIZE, rect_contains, wrap_index};
 
 const MARGIN_RIGHT: f32 = 4.0;
 const MARGIN_TOP: f32 = 6.0;
@@ -92,12 +92,7 @@ pub fn compute_creative_panel_layout(
     let header = [panel_x + PANEL_PAD, top + PANEL_PAD, grid_w, HEADER_H - 2.0];
     let prev_btn = [header[0], header[1], 12.0, 12.0];
     let next_btn = [header[0] + header[2] - 12.0, header[1], 12.0, 12.0];
-    let search_box = [
-        panel_x + PANEL_PAD,
-        top + panel_h - PANEL_PAD - SEARCH_H,
-        grid_w,
-        SEARCH_H,
-    ];
+    let search_box = [panel_x + PANEL_PAD, top + panel_h - PANEL_PAD - SEARCH_H, grid_w, SEARCH_H];
 
     let per_page = (columns * rows).max(1);
     let page_count = item_count.div_ceil(per_page).max(1);
@@ -118,18 +113,7 @@ pub fn compute_creative_panel_layout(
         });
     }
 
-    Some(CreativePanelLayout {
-        panel,
-        header,
-        prev_btn,
-        next_btn,
-        search_box,
-        page,
-        page_count,
-        columns,
-        rows,
-        slots,
-    })
+    Some(CreativePanelLayout { panel, header, prev_btn, next_btn, search_box, page, page_count, columns, rows, slots })
 }
 
 /// Hit-test `(mx, my)` against the creative right-hand item panel.

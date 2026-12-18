@@ -26,29 +26,26 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
 use std::time::Instant;
 
-use emi_core::bom::{compute_bom_with_resolutions, BomReport, NodeResolution};
+use emi_core::bom::{BomReport, NodeResolution, compute_bom_with_resolutions};
 use emi_core::creative_panel::{
-    compute_creative_panel_layout, hit_test_creative_panel, CreativePanelHit, CreativePanelLayout,
+    CreativePanelHit, CreativePanelLayout, compute_creative_panel_layout, hit_test_creative_panel,
 };
-use emi_core::favorites::{
-    compute_favorites_layout, hit_test_favorites, FavoritesHit, FavoritesLayout,
-};
+use emi_core::favorites::{FavoritesHit, FavoritesLayout, compute_favorites_layout, hit_test_favorites};
 use emi_core::history::History;
 use emi_core::layout::{
-    compute_layout_with_station, hit_test, rect_contains, wrap_index, HitTarget,
-    RecipeScreenState, ResolveTarget, ScreenLayout,
+    HitTarget, RecipeScreenState, ResolveTarget, ScreenLayout, compute_layout_with_station, hit_test, rect_contains,
+    wrap_index,
 };
-use emi_core::loot::{parse_loot_table_json, ParsedLootTable};
-use emi_core::model::{format_give_command, format_mod_name, ItemEntry, RecipeEntry, StackKey};
+use emi_core::loot::{ParsedLootTable, parse_loot_table_json};
+use emi_core::model::{ItemEntry, RecipeEntry, StackKey, format_give_command, format_mod_name};
 use emi_core::recipes::RecipeIndex;
 use emi_core::search::{SearchItem, SearchQuery};
 use emi_core::transfer::StationMenu;
 use mod_api::{
-    ClientHost, ClientTickPostEvent, ConfigPath, DataLoadContext, Flow, Hooks, ItemKey,
-    KeyConflictContext, KeyRegistration, LootTableLoadEvent, PanelEvent, PanelStyle,
-    RenderFramePostEvent, ScreenCharTypedPreEvent, ScreenClosingEvent, ScreenExclusionAreasEvent,
-    ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent, ScreenMouseScrolledPreEvent,
-    ScreenRenderForegroundEvent, ScreenRenderPostEvent, Stack,
+    ClientHost, ClientTickPostEvent, ConfigPath, DataLoadContext, Flow, Hooks, ItemKey, KeyConflictContext,
+    KeyRegistration, LootTableLoadEvent, PanelEvent, PanelStyle, RenderFramePostEvent, ScreenCharTypedPreEvent,
+    ScreenClosingEvent, ScreenExclusionAreasEvent, ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent,
+    ScreenMouseScrolledPreEvent, ScreenRenderForegroundEvent, ScreenRenderPostEvent, Stack,
 };
 
 pub(crate) const ID: &str = "emi";
@@ -72,17 +69,13 @@ const DEFAULT_KEY_BACK: &str = "key.keyboard.backspace";
 
 /// The selected language's text for `emi.<key>`, else the English fallback.
 pub(crate) fn tr(host: &dyn ClientHost, key: &str, english: &str) -> String {
-    host.translate(&format!("{ID}.{key}"))
-        .unwrap_or_else(|| english.to_owned())
+    host.translate(&format!("{ID}.{key}")).unwrap_or_else(|| english.to_owned())
 }
 
 pub(crate) fn name_of(host: &dyn ClientHost, id: &str) -> String {
     let (namespace, path) = id.split_once(':').unwrap_or(("minecraft", id));
     let path = path.replace('/', ".");
-    ["item", "block"]
-        .iter()
-        .find_map(|kind| host.translate(&format!("{kind}.{namespace}.{path}")))
-        .unwrap_or_default()
+    ["item", "block"].iter().find_map(|kind| host.translate(&format!("{kind}.{namespace}.{path}"))).unwrap_or_default()
 }
 
 fn is_supported_screen(id: &str) -> bool {
@@ -90,13 +83,7 @@ fn is_supported_screen(id: &str) -> bool {
 }
 
 /// Match a physical key press + GLFW modifier bitmask against a player's configured EMI keybind.
-fn matches_keybind(
-    host: &dyn ClientHost,
-    binding_id: &str,
-    default_key: &str,
-    key: &str,
-    modifiers: u32,
-) -> bool {
+fn matches_keybind(host: &dyn ClientHost, binding_id: &str, default_key: &str, key: &str, modifiers: u32) -> bool {
     let (bound_key, bound_mods) = match host.mod_key(ID, binding_id) {
         Some((k, m)) => (k, m.bits & 0x7),
         None => (default_key.to_owned(), 0),
@@ -197,22 +184,10 @@ fn compute_native_right_panel_left(screen_w: f32, container_rect: [f32; 4]) -> O
 
 /// Gives the player `count` of `entry`: through the creative inventory when plain + creative,
 /// else by `/give` (preserving item components like potion effects).
-fn give_entry(
-    host: &mut dyn ClientHost,
-    id_to_key: &HashMap<String, ItemKey>,
-    entry: &ItemEntry,
-    full: bool,
-) {
+fn give_entry(host: &mut dyn ClientHost, id_to_key: &HashMap<String, ItemKey>, entry: &ItemEntry, full: bool) {
     let Some(&key) = id_to_key.get(&entry.id) else { return };
-    let count = if full {
-        host.max_stack_size(key).unwrap_or(64).max(1)
-    } else {
-        1
-    };
-    let creative = host
-        .local_player()
-        .and_then(|player| player.is_creative(host))
-        .unwrap_or(false);
+    let count = if full { host.max_stack_size(key).unwrap_or(64).max(1) } else { 1 };
+    let creative = host.local_player().and_then(|player| player.is_creative(host)).unwrap_or(false);
     if creative && entry.components.is_empty() && host.give(key, count).is_ok() {
         return;
     }
@@ -220,10 +195,7 @@ fn give_entry(
 }
 
 fn rects_almost_equal(a: [f32; 4], b: [f32; 4]) -> bool {
-    (a[0] - b[0]).abs() < 0.5
-        && (a[1] - b[1]).abs() < 0.5
-        && (a[2] - b[2]).abs() < 0.5
-        && (a[3] - b[3]).abs() < 0.5
+    (a[0] - b[0]).abs() < 0.5 && (a[1] - b[1]).abs() < 0.5 && (a[2] - b[2]).abs() < 0.5 && (a[3] - b[3]).abs() < 0.5
 }
 
 impl State {
@@ -272,10 +244,7 @@ impl State {
         // 0 = By id (mods together), 1 = By translated name (A-Z), 2 = Registry order (`host.item_keys`).
         let ordered_ids: Vec<String> = if order_mode == 2 {
             let reg_keys = host.item_keys();
-            let mut out: Vec<String> = reg_keys
-                .into_iter()
-                .filter_map(|k| self.ids.get(&k).cloned())
-                .collect();
+            let mut out: Vec<String> = reg_keys.into_iter().filter_map(|k| self.ids.get(&k).cloned()).collect();
             if out.is_empty() {
                 ids.sort_by_key(|id| id.to_string());
                 out = ids.into_iter().map(|i| i.to_string()).collect();
@@ -292,12 +261,7 @@ impl State {
                 continue;
             }
             let Some(&key) = self.id_to_key.get(&text) else { continue };
-            let tags = self
-                .index
-                .item_tags
-                .get(&text)
-                .map(Vec::as_slice)
-                .unwrap_or(&[]);
+            let tags = self.index.item_tags.get(&text).map(Vec::as_slice).unwrap_or(&[]);
             let name = name_of(host, &text);
             items.push((
                 Stack { item: key, count: 1, components: String::new() },
@@ -383,11 +347,7 @@ impl State {
     }
 
     fn open_recipes(&mut self, entry: &ItemEntry, uses: bool) {
-        let tabs = if uses {
-            self.index.uses_for(entry)
-        } else {
-            self.index.recipes_for(entry)
-        };
+        let tabs = if uses { self.index.uses_for(entry) } else { self.index.recipes_for(entry) };
         if let Some(screen) = RecipeScreenState::recipes(tabs) {
             self.history.open(screen);
             self.opened_at = Instant::now();
@@ -397,11 +357,7 @@ impl State {
     }
 
     fn open_fluid_recipes(&mut self, fluid_id: &str, uses: bool) {
-        let tabs = if uses {
-            self.index.uses_for_fluid(fluid_id)
-        } else {
-            self.index.recipes_for_fluid(fluid_id)
-        };
+        let tabs = if uses { self.index.uses_for_fluid(fluid_id) } else { self.index.recipes_for_fluid(fluid_id) };
         if let Some(screen) = RecipeScreenState::recipes(tabs) {
             self.history.open(screen);
             self.opened_at = Instant::now();
@@ -550,18 +506,13 @@ impl Emi {
 impl Hooks for Emi {
     fn register(&self, registrar: &mut dyn mod_api::Registrar, _: &mod_api::RegistrationContext) {
         let settings = [
-            mod_api::SettingSpec::toggle(CHEAT, "emi.settings.cheat", false)
-                .tooltip("emi.settings.cheat.tooltip"),
+            mod_api::SettingSpec::toggle(CHEAT, "emi.settings.cheat", false).tooltip("emi.settings.cheat.tooltip"),
             mod_api::SettingSpec::toggle(MOD_NAME, "emi.settings.mod_name", true)
                 .tooltip("emi.settings.mod_name.tooltip"),
             mod_api::SettingSpec::choice(
                 ORDER,
                 "emi.settings.order",
-                [
-                    "emi.settings.order.id",
-                    "emi.settings.order.name",
-                    "emi.settings.order.registry",
-                ],
+                ["emi.settings.order.id", "emi.settings.order.name", "emi.settings.order.registry"],
                 0,
             ),
         ];
@@ -678,21 +629,13 @@ impl Hooks for Emi {
     /// append the blue italic mod name and record the hovered item for Creative tab lookups.
     fn item_tooltip(&self, host: &dyn ClientHost, event: &mut mod_api::ItemTooltipEvent<'_>) {
         let Ok(mut state) = self.state.try_lock() else { return };
-        if state
-            .last_fav_panel
-            .is_some_and(|r| rect_contains(r, state.last_mouse[0], state.last_mouse[1]))
-            || state
-                .last_creative_panel
-                .is_some_and(|r| rect_contains(r, state.last_mouse[0], state.last_mouse[1]))
+        if state.last_fav_panel.is_some_and(|r| rect_contains(r, state.last_mouse[0], state.last_mouse[1]))
+            || state.last_creative_panel.is_some_and(|r| rect_contains(r, state.last_mouse[0], state.last_mouse[1]))
         {
             event.lines.clear();
             return;
         }
-        if state.history.is_open()
-            && state
-                .last_right_panel_left
-                .is_none_or(|rp| state.last_mouse[0] < rp)
-        {
+        if state.history.is_open() && state.last_right_panel_left.is_none_or(|rp| state.last_mouse[0] < rp) {
             event.lines.clear();
             return;
         }
@@ -705,9 +648,7 @@ impl Hooks for Emi {
         let mut style = mod_api::text::TextStyle::default();
         style.color = Some("blue".into());
         style.italic = Some(true);
-        event
-            .lines
-            .push((mod_api::Text::literal(format_mod_name(namespace)).with_style(style), u32::MAX));
+        event.lines.push((mod_api::Text::literal(format_mod_name(namespace)).with_style(style), u32::MAX));
     }
 
     fn panel_event(&self, host: &mut dyn ClientHost, event: &mut mod_api::PanelEventEvent) {
@@ -769,8 +710,7 @@ impl Hooks for Emi {
         } else if event.screen.id == "creative" {
             state.last_right_panel_left = None;
         } else {
-            state.last_right_panel_left =
-                compute_native_right_panel_left(screen_size[0], event.screen.rect);
+            state.last_right_panel_left = compute_native_right_panel_left(screen_size[0], event.screen.rect);
         }
 
         let fav_layout = state.current_favorites_layout();
@@ -810,14 +750,7 @@ impl Hooks for Emi {
         }
 
         if let Some(fl) = &fav_layout {
-            ui::draw_favorites_sidebar(
-                host,
-                event.draw,
-                fl,
-                &state.favorites,
-                &state.id_to_key,
-                event.screen.mouse,
-            );
+            ui::draw_favorites_sidebar(host, event.draw, fl, &state.favorites, &state.id_to_key, event.screen.mouse);
         }
 
         if let Some(cl) = &creative_layout {
@@ -843,14 +776,8 @@ impl Hooks for Emi {
         let Ok(state) = self.state.try_lock() else { return };
 
         if let Some(fl) = state.current_favorites_layout() {
-            if ui::draw_favorites_tooltip(
-                host,
-                event.draw,
-                &fl,
-                &state.favorites,
-                &state.id_to_key,
-                event.screen.mouse,
-            ) {
+            if ui::draw_favorites_tooltip(host, event.draw, &fl, &state.favorites, &state.id_to_key, event.screen.mouse)
+            {
                 return;
             }
         }
@@ -1121,11 +1048,7 @@ impl Hooks for Emi {
                     let open_station = State::open_station(host);
                     if let (Some(station), Some(rec)) = (open_station, chosen_recipe) {
                         if !station.is_crafting_grid() && station.supports_category(&rec.category) {
-                            state.pending.push(PendingAction::TransferStation {
-                                station,
-                                recipe: rec,
-                                max: shift,
-                            });
+                            state.pending.push(PendingAction::TransferStation { station, recipe: rec, max: shift });
                             state.history.close();
                             return Flow::Cancel;
                         }
@@ -1151,17 +1074,14 @@ impl Hooks for Emi {
             }
             HitTarget::ResolveButton { recipe_index } => {
                 let (resolve_target, chosen) = match state.history.current() {
-                    Some(RecipeScreenState::Recipes { tabs, tab, resolve_target, .. }) => (
-                        resolve_target.clone(),
-                        tabs.get(*tab).and_then(|t| t.recipes.get(recipe_index)).cloned(),
-                    ),
+                    Some(RecipeScreenState::Recipes { tabs, tab, resolve_target, .. }) => {
+                        (resolve_target.clone(), tabs.get(*tab).and_then(|t| t.recipes.get(recipe_index)).cloned())
+                    }
                     _ => (None, None),
                 };
                 if let (Some(rt), Some(chosen_recipe)) = (resolve_target, chosen) {
                     if state.history.back() {
-                        if let Some(RecipeScreenState::Bom { recipe, resolutions, .. }) =
-                            state.history.current_mut()
-                        {
+                        if let Some(RecipeScreenState::Bom { recipe, resolutions, .. }) = state.history.current_mut() {
                             if rt.is_root {
                                 *recipe = chosen_recipe;
                             } else if let Some(out) = chosen_recipe.primary_output() {
@@ -1179,9 +1099,7 @@ impl Hooks for Emi {
                 };
                 if let Some(rt) = resolve_target {
                     if !rt.is_root && state.history.back() {
-                        if let Some(RecipeScreenState::Bom { resolutions, .. }) =
-                            state.history.current_mut()
-                        {
+                        if let Some(RecipeScreenState::Bom { resolutions, .. }) = state.history.current_mut() {
                             resolutions.recipes.insert(rt.key, NodeResolution::Raw);
                         }
                     }
@@ -1219,9 +1137,7 @@ impl Hooks for Emi {
                 if let Some(node) = node {
                     if right_click {
                         if !node.is_root {
-                            if let Some(RecipeScreenState::Bom { resolutions, .. }) =
-                                state.history.current_mut()
-                            {
+                            if let Some(RecipeScreenState::Bom { resolutions, .. }) = state.history.current_mut() {
                                 if shift {
                                     resolutions.toggle_raw(node.key);
                                 } else if node.recipe_id.is_some() || node.collapsed {
@@ -1237,11 +1153,7 @@ impl Hooks for Emi {
                         };
                         state.open_resolve_picker(
                             &candidates,
-                            ResolveTarget {
-                                key: node.key,
-                                slot_key: node.slot_key,
-                                is_root: node.is_root,
-                            },
+                            ResolveTarget { key: node.key, slot_key: node.slot_key, is_root: node.is_root },
                         );
                     }
                 }
@@ -1259,11 +1171,7 @@ impl Hooks for Emi {
         }
     }
 
-    fn screen_mouse_scrolled_pre(
-        &self,
-        host: &dyn ClientHost,
-        event: &mut ScreenMouseScrolledPreEvent<'_>,
-    ) -> Flow {
+    fn screen_mouse_scrolled_pre(&self, host: &dyn ClientHost, event: &mut ScreenMouseScrolledPreEvent<'_>) -> Flow {
         if !is_supported_screen(event.screen.id) {
             return Flow::Continue;
         }
@@ -1325,11 +1233,7 @@ impl Hooks for Emi {
         Flow::Cancel
     }
 
-    fn screen_char_typed_pre(
-        &self,
-        _host: &dyn ClientHost,
-        event: &mut ScreenCharTypedPreEvent<'_>,
-    ) -> Flow {
+    fn screen_char_typed_pre(&self, _host: &dyn ClientHost, event: &mut ScreenCharTypedPreEvent<'_>) -> Flow {
         if event.screen.id != "creative" {
             return Flow::Continue;
         }
@@ -1347,11 +1251,7 @@ impl Hooks for Emi {
         Flow::Cancel
     }
 
-    fn screen_key_pressed_pre(
-        &self,
-        host: &dyn ClientHost,
-        event: &mut ScreenKeyPressedPreEvent<'_>,
-    ) -> Flow {
+    fn screen_key_pressed_pre(&self, host: &dyn ClientHost, event: &mut ScreenKeyPressedPreEvent<'_>) -> Flow {
         if !is_supported_screen(event.screen.id) {
             return Flow::Continue;
         }
@@ -1438,10 +1338,7 @@ impl Hooks for Emi {
         if !state.history.is_open() {
             if event.screen.id == "creative" && (is_recipes || is_uses || is_fav) {
                 let hovered = host.screen_hovered_item().or_else(|| {
-                    state
-                        .last_tooltip_item
-                        .filter(|(_, ts)| ts.elapsed().as_millis() <= 250)
-                        .map(|(k, _)| k)
+                    state.last_tooltip_item.filter(|(_, ts)| ts.elapsed().as_millis() <= 250).map(|(k, _)| k)
                 });
                 if let Some(item_key) = hovered {
                     if let Some(id) = state.ids.get(&item_key).cloned() {
@@ -1506,11 +1403,9 @@ impl Hooks for Emi {
                     other => {
                         let hovered_entry = match other {
                             HitTarget::RecipeSlot { stacks, .. } => ui::cycling_stack(&stacks, cycle).cloned(),
-                            HitTarget::BomTreeNode(idx) => layout
-                                .bom
-                                .as_ref()
-                                .and_then(|b| b.tree_nodes.get(idx))
-                                .map(|n| n.item.clone()),
+                            HitTarget::BomTreeNode(idx) => {
+                                layout.bom.as_ref().and_then(|b| b.tree_nodes.get(idx)).map(|n| n.item.clone())
+                            }
                             HitTarget::BomItem(entry) => Some(entry),
                             HitTarget::Workstation(id) => Some(ItemEntry::plain(id)),
                             _ => None,

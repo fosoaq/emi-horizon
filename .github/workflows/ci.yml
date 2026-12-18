@@ -17,6 +17,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - name: Format
+        run: git ls-files '*.rs' | xargs rustfmt --check --edition 2024
       - name: Tests (the parity suite and the 12 translations)
         run: cargo test --manifest-path src/core/Cargo.toml
       - name: The versions agree
