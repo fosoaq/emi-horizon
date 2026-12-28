@@ -2125,9 +2125,57 @@ fn effect_location_variants_and_bom_zoom_scale_node_icons() {
         &DefaultRecipes::default(),
         RecipeScreenOpts { bom_zoom: 2, ..RecipeScreenOpts::default() },
     );
-    let s_out = zoom_out.bom.unwrap().tree_nodes[0].icon_size;
-    let s_norm = zoom_norm.bom.unwrap().tree_nodes[0].icon_size;
-    let s_in = zoom_in.bom.unwrap().tree_nodes[0].icon_size;
+    let bom_out = zoom_out.bom.unwrap();
+    let bom_norm = zoom_norm.bom.unwrap();
+    let bom_in = zoom_in.bom.unwrap();
+    let s_out = bom_out.tree_nodes[0].icon_size;
+    let s_norm = bom_norm.tree_nodes[0].icon_size;
+    let s_in = bom_in.tree_nodes[0].icon_size;
     assert!(s_out < s_norm && s_norm < s_in, "expected scaled BoM icons: {s_out} < {s_norm} < {s_in}");
     assert_eq!(s_norm, 16.0);
+    assert!(bom_out.zoom_scale < bom_norm.zoom_scale && bom_norm.zoom_scale < bom_in.zoom_scale);
+    assert_eq!(bom_norm.zoom_scale, 1.0);
+    assert!(bom_out.raw_slots[0].0[2] < bom_norm.raw_slots[0].0[2]);
+    assert!(bom_norm.raw_slots[0].0[2] < bom_in.raw_slots[0].0[2]);
+    assert!(bom_out.crafting_mode_button[2] < bom_norm.crafting_mode_button[2]);
+    assert!(bom_norm.crafting_mode_button[2] < bom_in.crafting_mode_button[2]);
+}
+
+#[test]
+fn micro_text_formatting_and_glyph_layout_match_upstream() {
+    use emi_core::config::FluidUnit;
+    use emi_core::micro_text::{format_quantity, format_volume, layout_micro_text, measure, micro_char};
+
+    assert_eq!(measure("0"), 5);
+    assert_eq!(measure("64"), 9);
+    assert_eq!(measure(".5B"), 11);
+    assert_eq!(measure("1.2k"), 15);
+    assert_eq!(measure("12.4k"), 19);
+
+    assert_eq!(format_quantity(64, 18), "64");
+    assert_eq!(format_quantity(999, 18), "999");
+    assert_eq!(format_quantity(1250, 18), "1.2k");
+    assert_eq!(format_quantity(1250, 20), "1.25k");
+    assert_eq!(format_quantity(12_400, 18), "12k");
+    assert_eq!(format_quantity(12_400, 20), "12.4k");
+    assert_eq!(format_quantity(1_500_000, 18), "1.5M");
+    assert_eq!(format_quantity(999_999, 4), "+");
+
+    assert_eq!(format_volume(50, FluidUnit::Millibuckets, 18), "50mB");
+    assert_eq!(format_volume(500, FluidUnit::Millibuckets, 18), ".5B");
+    assert_eq!(format_volume(1000, FluidUnit::Millibuckets, 18), "1B");
+    assert_eq!(format_volume(1250, FluidUnit::Millibuckets, 18), "1.2B");
+    assert_eq!(format_volume(1000, FluidUnit::Liters, 18), "1L");
+    assert_eq!(format_volume(250, FluidUnit::Liters, 18), ".25L");
+    assert_eq!(format_volume(1000, FluidUnit::Droplets, 18), "81kd");
+
+    let (w, glyphs) = layout_micro_text("1.2k");
+    assert_eq!(w, 15);
+    assert_eq!(glyphs.len(), 4);
+    assert_eq!(glyphs[0].x_offset, 0);
+    assert_eq!(glyphs[1].x_offset, 4);
+    assert_eq!(glyphs[2].x_offset, 6);
+    assert_eq!(glyphs[3].x_offset, 10);
+    assert_eq!(micro_char('k').unwrap().u, 3);
+    assert_eq!(micro_char('k').unwrap().v, 14);
 }

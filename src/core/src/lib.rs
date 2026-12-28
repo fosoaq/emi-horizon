@@ -12,6 +12,7 @@ pub mod favorites;
 pub mod history;
 pub mod layout;
 pub mod loot;
+pub mod micro_text;
 pub mod model;
 pub mod net;
 pub mod recipes;

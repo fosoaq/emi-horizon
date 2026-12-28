@@ -12,8 +12,8 @@ An item index, recipe viewer, and Recipe Tree (Bill of Materials) mod for
 
 | Area | Status | How it was verified |
 |---|---|---|
-| **Functional** (mechanics, settings, commands, packs, networking) | **Partial** (near-complete parity on Horizon's public `mod_api`) | 41 unit tests in `emi-core` (search, recipe categories, BoM math/resolutions/zoom, 8-station transfer planning, sidebars, full config TOML & `ConfigEnumScreen`, scrollbar drag, chess rules, all 7 EMI JSON pack loaders, RGBA8 recipe screenshot cropping/scaling, 4 networking packet codecs, recipe book button rect, 12-language key parity); CI native + `wasm32-wasip2` checks; live in-game verification in Survival and Creative of `+` recipe transfer across Crafting Table (3×3), Player Inventory (2×2), Furnace, Stonecutter, Smithing Table, and Brewing Stand, `/emi` client commands, UI click sounds (`minecraft:ui.button.click`), `ConfigEnumScreen`, draggable scrollbar, `DisabledToast`, `EffectLocation::Top` via `screen_render_inventory_mob_effects`, `recipe_book_action` click interception, live resource-pack `emi/aliases` & `emi/recipe/additions` reload, cropped & scaled recipe screenshots (`screenshots/emi/*.png`), integrated-server `emi:ping` + `emi:create_item`, and full vanilla item tooltips. |
-| **Visual** (GUI, rendering, textures, animations) | **Partial** (verified 1:1 on core screens) | Live side-by-side screenshot comparison at `1280×720` (`guiScale=2`) against Java Minecraft `26.2` running EMI across Inventory, Favorites/Index hover tooltips, Crafting & Brewing Recipe Screens, empty and populated Recipe Tree (`BoMScreen`), Config Screen, and `ConfigEnumScreen`; plus in-game screenshots of Anvil Repairing, Grinding, Smithing, World Interaction, Chest Loot, Chess sidebar, Presets, `DisabledToast`, `EffectLocation::Top` wide & compact cards, zoomed BoM node icons, pack `emi:info` recipes, and cropped `252×124` recipe PNG output. |
+| **Functional** (mechanics, settings, commands, packs, networking) | **Partial** (near-complete parity on Horizon's public `mod_api`) | 42 unit tests in `emi-core` (search, recipe categories, BoM math/resolutions/zoom, 8-station transfer planning, sidebars, full config TOML & `ConfigEnumScreen`, scrollbar drag, chess rules, all 7 EMI JSON pack loaders, RGBA8 recipe screenshot cropping/scaling, 4 networking packet codecs, recipe book button rect, `MicroTextRenderer` formatting & glyph layout, 12-language key parity); CI native + `wasm32-wasip2` checks; live in-game verification in Survival and Creative of `+` recipe transfer across Crafting Table (3×3), Player Inventory (2×2), Furnace, Stonecutter, Smithing Table, and Brewing Stand, `/emi` client commands, UI click sounds (`minecraft:ui.button.click`), `ConfigEnumScreen`, draggable scrollbar, `DisabledToast`, `EffectLocation::Top` via `screen_render_inventory_mob_effects`, `recipe_book_action` click interception, live resource-pack `emi/aliases` & `emi/recipe/additions` reload, cropped & scaled recipe screenshots (`screenshots/emi/*.png`), integrated-server `emi:ping` + `emi:create_item`, scaled Recipe Tree text & `MicroTextRenderer` badges, and full vanilla item tooltips. |
+| **Visual** (GUI, rendering, textures, animations) | **Partial** (verified 1:1 on core screens) | Live side-by-side screenshot comparison at `1280×720` (`guiScale=2`) against Java Minecraft `26.2` running EMI across Inventory, Favorites/Index hover tooltips, Crafting & Brewing Recipe Screens, empty and populated Recipe Tree (`BoMScreen`), Config Screen, and `ConfigEnumScreen`; plus in-game screenshots of Anvil Repairing, Grinding, Smithing, World Interaction, Chest Loot, Chess sidebar, Presets, `DisabledToast`, `EffectLocation::Top` wide & compact cards, zoomed BoM node icons & scaled labels, `MicroTextRenderer` badges on Favorites crafting steps and fluid slots, pack `emi:info` recipes, and cropped `252×124` recipe PNG output. |
 
 ### Functional parity details
 
@@ -81,8 +81,8 @@ An item index, recipe viewer, and Recipe Tree (Bill of Materials) mod for
 
 - **Matches (verified side-by-side against Java EMI)**:
   - Uses upstream MIT EMI texture sheets (`background.png`, `buttons.png`, `config.png`,
-    `dash.png`, `grid.png`, `pieces.png`, `widgets.png`) with matching nine-patch and sprite
-    coordinates.
+    `dash.png`, `grid.png`, `microfont.png`, `pieces.png`, `widgets.png`) with matching nine-patch
+    and sprite coordinates.
   - Inventory sidebars (`Page X of Y`, `Search EMI...`, `EMI` / `Tree` buttons, 2px white+gray
     active-page bar, blue hover `Favorites` / `Index` icons with gold `[A]` / `[Left Button]`
     multi-line tooltips, real vanilla item tooltips, and `Transparent` / `Modern` / `Vanilla`
@@ -93,18 +93,17 @@ An item index, recipe viewer, and Recipe Tree (Bill of Materials) mod for
     frames, 6 tab/category/page `<` / `>` arrows, overlapping category tabs, recessed workstation
     strip, animated cooking arrow/flame, and real `gui/container/brewing_stand` brewing backdrop
     with animated blaze fuel, rising bubbles, and brew arrow.
-  - Full-screen blurred dark Recipe Tree (`BoMScreen`) with zoom-scaled node boxes & item icons
-    (`DrawContext::item_stack`), the 3-color `Welcome to EMI` empty state with gold `[ctrl + r]`
-    prompt, plus full-screen Config, `ConfigEnumScreen`, and Presets screens with per-letter
-    morphing 3-color `EmiNameWidget`, left-edge jump icons, collapsible groups with branch lines,
-    stacked `IntEdit` arrows, green `true` / red `false` buttons, `Config Presets` /
-    `Revert N change(s)`, and 6px draggable scrollbar.
+  - Full-screen blurred dark Recipe Tree (`BoMScreen`) with zoom-scaled node boxes, item icons,
+    batch count, `Total Cost` / `Leftovers` headers, and compact scaled stack counts, the 3-color
+    `Welcome to EMI` empty state with gold `[ctrl + r]` prompt, `MicroTextRenderer` (`microfont.png`)
+    colored badges on synthetic Favorites crafting steps and fluid slots, plus full-screen Config,
+    `ConfigEnumScreen`, and Presets screens with per-letter morphing 3-color `EmiNameWidget`,
+    left-edge jump icons, collapsible groups with branch lines, stacked `IntEdit` arrows, green
+    `true` / red `false` buttons, `Config Presets` / `Revert N change(s)`, and 6px draggable
+    scrollbar.
 - **Missing or differs**:
-  - No scaled text (`MicroTextRenderer`): Horizon's `DrawContext::text` renders at fixed 1:1 scale,
-    so stack counts and zoomed BoM labels use standard font scale (node boxes and item icons scale
-    with zoom).
   - Fluid slots call `DrawContext::fluid`, which draws sprites for modded fluids that define a
-    fluid sprite and flat color fills for vanilla water/lava.
+    fluid sprite and flat color fills for vanilla water/lava (with `MicroTextRenderer` volume labels).
   - Recipe Tree auto-fits vertically on short screens so `Total Cost` stays visible by default.
 
 ## Installation
