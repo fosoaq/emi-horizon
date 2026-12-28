@@ -14,6 +14,87 @@ use std::collections::{HashMap, HashSet};
 use crate::model::{ItemEntry, RecipeEntry, StackKey};
 use crate::recipes::RecipeIndex;
 
+/// Persistent global default recipes (`BoM.defaultRecipes` saved to `defaults.txt`).
+/// Maps output item identity -> default recipe id.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DefaultRecipes {
+    pub by_output: HashMap<StackKey, String>,
+}
+
+impl DefaultRecipes {
+    pub fn is_default(&self, recipe: &RecipeEntry) -> bool {
+        recipe
+            .primary_output()
+            .is_some_and(|out| self.by_output.get(&out.identity()).is_some_and(|id| id == &recipe.id))
+    }
+
+    pub fn has_default_for(&self, key: &StackKey) -> bool {
+        self.by_output.contains_key(key)
+    }
+
+    /// Toggle `recipe` as the default for its primary output (returns `true` if now default).
+    pub fn toggle(&mut self, recipe: &RecipeEntry) -> bool {
+        let Some(out) = recipe.primary_output() else {
+            return false;
+        };
+        let key = out.identity();
+        if self.by_output.get(&key).is_some_and(|id| id == &recipe.id) {
+            self.by_output.remove(&key);
+            false
+        } else {
+            self.by_output.insert(key, recipe.id.clone());
+            true
+        }
+    }
+
+    pub fn to_lines(&self) -> String {
+        let mut entries: Vec<(&StackKey, &String)> = self.by_output.iter().collect();
+        entries.sort_by(|a, b| a.0.cmp(b.0));
+        entries.into_iter().map(|(k, v)| format!("{}={v}", k.to_line())).collect::<Vec<_>>().join("\n")
+    }
+
+    pub fn from_lines(text: &str) -> Self {
+        let mut by_output = HashMap::new();
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            if let Some((lhs, rhs)) = trimmed.rsplit_once('=') {
+                if let Some(key) = StackKey::from_line(lhs) {
+                    let rec_id = rhs.trim();
+                    if !rec_id.is_empty() {
+                        by_output.insert(key, rec_id.to_owned());
+                    }
+                }
+            }
+        }
+        Self { by_output }
+    }
+}
+
+/// Craftability / progress status for synthetic favorites in Craft-from-Tree mode (`EmiFavorite.Synthetic`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CraftState {
+    /// Raw material still missing from inventory (red border).
+    RawMissing,
+    /// Intermediate/root craft step with missing ingredients (orange border).
+    Uncraftable,
+    /// Craft step where some batches can be crafted now (magenta border).
+    Partial,
+    /// Craft step fully ready to craft right now (blue/cyan border).
+    Craftable,
+}
+
+/// One live step pushed into the Favorites sidebar during Craft-from-Tree mode (`BoM.craftingMode`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SyntheticFavorite {
+    pub item: ItemEntry,
+    pub needed: u32,
+    pub recipe_id: Option<String>,
+    pub state: CraftState,
+}
+
 /// Explicit user override for a node inside the interactive Recipe Tree.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NodeResolution {
@@ -171,6 +252,7 @@ struct AggregatedInput {
 struct TreeCalculator<'a> {
     index: &'a RecipeIndex,
     resolutions: &'a TreeResolutions,
+    defaults: &'a DefaultRecipes,
     inventory_ref: &'a HashMap<StackKey, u32>,
     remainders: HashMap<StackKey, u32>,
     costs: HashMap<StackKey, u32>,
@@ -181,12 +263,14 @@ impl<'a> TreeCalculator<'a> {
     fn new(
         index: &'a RecipeIndex,
         resolutions: &'a TreeResolutions,
+        defaults: &'a DefaultRecipes,
         initial_inventory: Option<&HashMap<StackKey, u32>>,
         inventory_ref: &'a HashMap<StackKey, u32>,
     ) -> Self {
         Self {
             index,
             resolutions,
+            defaults,
             inventory_ref,
             remainders: initial_inventory.cloned().unwrap_or_default(),
             costs: HashMap::new(),
@@ -382,7 +466,9 @@ impl<'a> TreeCalculator<'a> {
                     self.index.get_by_id(rec_id).filter(|r| !self.causes_cycle(r, &key.id, path))
                 }
                 None => {
-                    if key.components.is_empty() && !is_natural_base(&key.id) {
+                    if let Some(def_id) = self.defaults.by_output.get(&key) {
+                        self.index.get_by_id(def_id).filter(|r| !self.causes_cycle(r, &key.id, path))
+                    } else if key.components.is_empty() && !is_natural_base(&key.id) {
                         self.choose_sub_recipe(&key.id, path)
                     } else {
                         None
@@ -507,10 +593,11 @@ fn find_ideal_batch(
     index: &RecipeIndex,
     target_recipe: &RecipeEntry,
     resolutions: &TreeResolutions,
+    defaults: &DefaultRecipes,
     empty_inv: &HashMap<StackKey, u32>,
 ) -> u32 {
     for b in 1..=64 {
-        let mut calc = TreeCalculator::new(index, resolutions, None, empty_inv);
+        let mut calc = TreeCalculator::new(index, resolutions, defaults, None, empty_inv);
         calc.expand_root(target_recipe, b);
         if calc.remainders.values().all(|&v| v == 0) {
             return b;
@@ -527,7 +614,14 @@ pub fn compute_bom(
     batches: u32,
     inventory: &HashMap<StackKey, u32>,
 ) -> Option<BomReport> {
-    compute_bom_with_resolutions(index, target_recipe, batches, inventory, &TreeResolutions::default())
+    compute_bom_with_defaults(
+        index,
+        target_recipe,
+        batches,
+        inventory,
+        &TreeResolutions::default(),
+        &DefaultRecipes::default(),
+    )
 }
 
 /// Compute a full Bill of Materials honoring explicit `resolutions` (alternative recipes, raw
@@ -539,13 +633,25 @@ pub fn compute_bom_with_resolutions(
     inventory: &HashMap<StackKey, u32>,
     resolutions: &TreeResolutions,
 ) -> Option<BomReport> {
+    compute_bom_with_defaults(index, target_recipe, batches, inventory, resolutions, &DefaultRecipes::default())
+}
+
+/// Compute a full Bill of Materials honoring both tree-local `resolutions` and persistent global `defaults`.
+pub fn compute_bom_with_defaults(
+    index: &RecipeIndex,
+    target_recipe: &RecipeEntry,
+    batches: u32,
+    inventory: &HashMap<StackKey, u32>,
+    resolutions: &TreeResolutions,
+    defaults: &DefaultRecipes,
+) -> Option<BomReport> {
     let batches = batches.clamp(1, 64);
     let root = target_recipe.primary_output()?.clone();
     let output_count = root.count.max(1).saturating_mul(batches);
 
     // 1. Full raw cost + interactive tree graph (no initial inventory consumed in the tree structure,
     //    so all steps remain visible; inventory satisfaction is highlighted on each node).
-    let mut full = TreeCalculator::new(index, resolutions, None, inventory);
+    let mut full = TreeCalculator::new(index, resolutions, defaults, None, inventory);
     let tree = full.expand_root(target_recipe, batches)?;
     let raw_costs = sorted_entries(full.costs);
     let leftovers = sorted_entries(full.remainders);
@@ -554,13 +660,16 @@ pub fn compute_bom_with_resolutions(
     let missing_costs = if inventory.is_empty() {
         raw_costs.clone()
     } else {
-        let mut counted = TreeCalculator::new(index, resolutions, Some(inventory), inventory);
+        let mut counted = TreeCalculator::new(index, resolutions, defaults, Some(inventory), inventory);
         counted.expand_root(target_recipe, batches);
         sorted_entries(counted.costs)
     };
 
-    let ideal_batch =
-        if leftovers.is_empty() { batches } else { find_ideal_batch(index, target_recipe, resolutions, inventory) };
+    let ideal_batch = if leftovers.is_empty() {
+        batches
+    } else {
+        find_ideal_batch(index, target_recipe, resolutions, defaults, inventory)
+    };
 
     Some(BomReport {
         root: ItemEntry::with_components(root.id, output_count, root.components),
@@ -573,6 +682,99 @@ pub fn compute_bom_with_resolutions(
         missing_costs,
         leftovers,
     })
+}
+
+/// Compute raw material costs for one craft of `recipe` (`RecipeCostTooltipComponent` / `showCostPerBatch`).
+pub fn compute_cost_per_batch(
+    index: &RecipeIndex,
+    recipe: &RecipeEntry,
+    defaults: &DefaultRecipes,
+) -> Vec<(ItemEntry, u32)> {
+    let empty = HashMap::new();
+    let Some(report) = compute_bom_with_defaults(index, recipe, 1, &empty, &TreeResolutions::default(), defaults)
+    else {
+        return Vec::new();
+    };
+    report.raw_costs
+}
+
+/// Auto-resolve a Recipe Tree node (`Shift+Left-click` in `BoMScreen`): picks a producing recipe
+/// whose inputs are already present in `inventory`, else the first tree-eligible recipe.
+pub fn auto_resolve_node(
+    index: &RecipeIndex,
+    candidates: &[ItemEntry],
+    inventory: &HashMap<StackKey, u32>,
+) -> Option<(StackKey, String)> {
+    let mut options: Vec<(&RecipeEntry, StackKey, bool)> = Vec::new();
+    for cand in candidates {
+        for rec in index.tree_recipes_producing(cand) {
+            if let Some(out) = rec.primary_output() {
+                let can = can_craft_recipe(rec, inventory);
+                options.push((rec, out.identity(), can));
+            }
+        }
+    }
+    options
+        .sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.category.cmp(&b.0.category)).then_with(|| a.0.id.cmp(&b.0.id)));
+    options.into_iter().next().map(|(rec, key, _)| (key, rec.id.clone()))
+}
+
+/// Build the ordered list of synthetic favorites for Craft-from-Tree mode (`EmiFavorites.updateSynthetic`).
+/// Lists missing raw materials first (`CraftState::RawMissing`), followed by remaining craft steps
+/// in bottom-up order (leaves first, root last) tagged by live craftability!
+pub fn compute_synthetic_favorites(
+    index: &RecipeIndex,
+    report: &BomReport,
+    inventory: &HashMap<StackKey, u32>,
+) -> Vec<SyntheticFavorite> {
+    let mut out = Vec::new();
+    for (item, count) in &report.missing_costs {
+        out.push(SyntheticFavorite {
+            item: ItemEntry::with_components(&item.id, *count, &item.components),
+            needed: *count,
+            recipe_id: None,
+            state: CraftState::RawMissing,
+        });
+    }
+
+    let mut seen_steps = HashSet::new();
+    fn collect_steps(
+        node: &TreeNode,
+        index: &RecipeIndex,
+        inventory: &HashMap<StackKey, u32>,
+        seen: &mut HashSet<StackKey>,
+        out: &mut Vec<SyntheticFavorite>,
+    ) {
+        for child in &node.children {
+            collect_steps(child, index, inventory, seen, out);
+        }
+        let Some(rec_id) = &node.recipe_id else {
+            return;
+        };
+        let have = inventory.get(&node.key).copied().unwrap_or(0);
+        if have >= node.needed {
+            return;
+        }
+        if !seen.insert(node.key.clone()) {
+            return;
+        }
+        let remaining = node.needed.saturating_sub(have);
+        let state = match index.get_by_id(rec_id) {
+            Some(rec) if can_craft_recipe(rec, inventory) => {
+                let out_per = rec.primary_output().map_or(1, |o| o.count.max(1));
+                if remaining <= out_per { CraftState::Craftable } else { CraftState::Partial }
+            }
+            _ => CraftState::Uncraftable,
+        };
+        out.push(SyntheticFavorite {
+            item: ItemEntry::with_components(&node.key.id, remaining, &node.key.components),
+            needed: remaining,
+            recipe_id: Some(rec_id.clone()),
+            state,
+        });
+    }
+    collect_steps(&report.tree, index, inventory, &mut seen_steps, &mut out);
+    out
 }
 
 /// For each input slot of `recipe` (in `input_slots()` order), returns `true` if the player's

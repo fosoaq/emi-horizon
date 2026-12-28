@@ -1,6 +1,6 @@
 name: CI
 
-# On every push and pull request: the tests, and the .hmod packs.
+# On every push and pull request: format, parity tests, public Horizon SDK native + WASM compile check, and .hmod pack.
 
 on:
   push:
@@ -10,12 +10,17 @@ on:
 permissions:
   contents: read
 
+env:
+  HORIZON_PUBLIC_SDK_TAG: sdk-32847fd831fbc510add5a2596e3350a8df2d0790
+
 jobs:
   test:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-wasip2
       - uses: Swatinem/rust-cache@v2
       - name: Format
         run: git ls-files '*.rs' | xargs rustfmt --check --edition 2024
@@ -27,6 +32,16 @@ jobs:
           for f in Cargo.toml src/core/Cargo.toml; do
             [ "$(sed -n 's/^version = "\(.*\)"/\1/p' $f | head -1)" = "$v" ] || { echo "::error::$f is not at $v"; exit 1; }
           done
+      - name: Fetch public Horizon Mod SDK API sources
+        run: |
+          mkdir -p .horizon/sdk/api
+          curl -fsSL "https://github.com/horizon-rust/horizon/releases/download/${HORIZON_PUBLIC_SDK_TAG}/api-source.tar.xz" \
+            -o .horizon/api-source.tar.xz
+          tar -xf .horizon/api-source.tar.xz -C .horizon/sdk/api
+      - name: Check native build against stock Horizon SDK
+        run: cargo check --manifest-path Cargo.toml
+      - name: Check WASM build (wasm32-wasip2) against stock Horizon SDK
+        run: cargo check --manifest-path Cargo.toml --target wasm32-wasip2
       - name: Pack the .hmod
         run: python3 tools/pack_hmod.py . dist
       - uses: actions/upload-artifact@v4

@@ -1,16 +1,18 @@
-//! Horizon-to-`emi-core` recipe extraction, potion variant discovery, and inventory snapshot.
+//! Horizon-to-`emi-core` recipe extraction, creative catalog loading, full VanillaPlugin synthetic
+//! recipes (Anvil, Grinding, World Interaction, Fuel, Composting, Loot, Modded), and station transfer.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
+use emi_core::config::{IndexSource, ItemOrder};
 use emi_core::loot::ParsedLootTable;
 use emi_core::model::{FluidEntry, ItemEntry, RecipeCategory, RecipeEntry, RecipeKind, StackKey, format_mod_name};
 use emi_core::recipes::{
     RecipeIndex, extract_tag_names, is_vanilla_type, normalize_shaped_grid, normalize_shapeless_grid,
 };
+use emi_core::search::SearchItem;
 use emi_core::transfer::{SlotSnapshot, StationMenu, TransferStep, plan_station_transfer};
 use mod_api::{
     ClientHost, Identifier, Ingredient, ItemKey, ItemStack, MenuClick, MouseButton, Recipe, RecipeRule, RecipeTemplate,
-    Stack,
 };
 
 use crate::tr;
@@ -63,6 +65,229 @@ fn canonical_id(id: &str) -> String {
     if id.contains(':') { id.to_owned() } else { format!("minecraft:{id}") }
 }
 
+/// Convert a live Horizon `ItemStack` into a canonical `ItemEntry`, preserving components via
+/// `host.item_to_json` whenever the stack has non-default components (potions, enchanted books, etc.).
+pub fn stack_to_item_entry(
+    host: &dyn ClientHost,
+    ids: &HashMap<ItemKey, String>,
+    stack: &ItemStack,
+) -> Option<ItemEntry> {
+    let id = ids.get(&stack.item())?.clone();
+    let count = stack.count().max(1);
+    let components = extract_components_key(host, stack);
+    Some(ItemEntry::with_components(id, count, components))
+}
+
+/// Extract a stable component signature for `stack` using `host.item_to_json`.
+/// Plain stacks with no custom components return an empty string.
+pub fn extract_components_key(host: &dyn ClientHost, stack: &ItemStack) -> String {
+    let Ok(json) = host.item_to_json(Some(stack)) else {
+        return String::new();
+    };
+    let Some(start) = json.find("\"components\":") else {
+        return String::new();
+    };
+    let rest = &json[start + "\"components\":".len()..];
+    // Extract the balanced `{...}` object for `components`.
+    let mut depth = 0i32;
+    let mut in_str = false;
+    let mut escaped = false;
+    let mut end_idx = None;
+    for (i, ch) in rest.char_indices() {
+        if in_str {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_str = true,
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    end_idx = Some(i + 1);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let Some(end) = end_idx else {
+        return String::new();
+    };
+    let obj = rest[..end].trim();
+    if obj == "{}" {
+        return String::new();
+    }
+    // Keep legacy potion format `[minecraft:potion_contents={potion:"..."}]` when it's a single potion component,
+    // so existing favorites and brewing recipe lookups match identically!
+    if obj.contains("\"minecraft:potion_contents\"") && !obj.contains("stored_enchantments") {
+        if let Some(p) = obj.split("\"potion\":\"").nth(1).and_then(|s| s.split('"').next()) {
+            let trimmed = obj.trim_start_matches('{').trim_end_matches('}');
+            if trimmed.matches("\":").count() <= 2 {
+                return components_of(&[("minecraft:potion_contents".into(), format!("{{potion:\"{p}\"}}"))]);
+            }
+        }
+    }
+    format!("json:{obj}")
+}
+
+/// Build the full ordered index of `(ItemEntry, ItemStack, SearchItem)` according to `IndexSource` & `ItemOrder`.
+pub fn build_item_index(
+    host: &dyn ClientHost,
+    ids: &HashMap<ItemKey, String>,
+    id_to_key: &HashMap<String, ItemKey>,
+    index: &RecipeIndex,
+    source: IndexSource,
+    order: ItemOrder,
+) -> (Vec<(ItemEntry, SearchItem)>, HashMap<StackKey, ItemStack>) {
+    let mut stack_cache: HashMap<StackKey, ItemStack> = HashMap::new();
+    let mut seen: HashSet<StackKey> = HashSet::new();
+    let mut ordered_entries: Vec<(ItemEntry, String, String)> = Vec::new();
+
+    fn push_stack(
+        host: &dyn ClientHost,
+        ids: &HashMap<ItemKey, String>,
+        seen: &mut HashSet<StackKey>,
+        stack_cache: &mut HashMap<StackKey, ItemStack>,
+        ordered_entries: &mut Vec<(ItemEntry, String, String)>,
+        stack: ItemStack,
+    ) {
+        let Some(entry) = stack_to_item_entry(host, ids, &stack) else { return };
+        if entry.id == "minecraft:air" {
+            return;
+        }
+        let key = entry.identity();
+        if !seen.insert(key.clone()) {
+            return;
+        }
+        let name = host.hover_name(&stack);
+        let disp = if name.is_empty() { crate::name_of(host, &entry.id) } else { name };
+        let tooltip = build_search_tooltip(&entry, &disp);
+        stack_cache.insert(key, stack);
+        ordered_entries.push((ItemEntry::with_components(entry.id, 1, entry.components), disp, tooltip));
+    }
+
+    // 1. Creative catalog order via Horizon's `built_creative_tabs()` / `creative_tabs()` / `creative_search_items()`.
+    let use_creative =
+        matches!(source, IndexSource::Creative | IndexSource::CreativePlusRegistered) || order == ItemOrder::Creative;
+    if use_creative {
+        let mut got_creative = false;
+        if let Ok(catalog) = host.built_creative_tabs().or_else(|_| host.creative_tabs()) {
+            for tab in catalog.tabs {
+                let tab_id = tab.id.to_string();
+                if tab_id == "minecraft:search" || tab_id == "minecraft:hotbar" || tab_id == "minecraft:inventory" {
+                    continue;
+                }
+                for stack in tab.display_items {
+                    got_creative = true;
+                    push_stack(host, ids, &mut seen, &mut stack_cache, &mut ordered_entries, stack);
+                }
+            }
+        }
+        if !got_creative {
+            for stack in host.creative_search_items() {
+                got_creative = true;
+                push_stack(host, ids, &mut seen, &mut stack_cache, &mut ordered_entries, stack);
+            }
+        }
+        if !got_creative {
+            for (entry, stack) in brewing_potions(host, id_to_key) {
+                let key = entry.identity();
+                if seen.insert(key.clone()) {
+                    let disp = display_name(host, id_to_key, &entry.id, &entry.components);
+                    let tooltip = build_search_tooltip(&entry, &disp);
+                    stack_cache.insert(key, stack);
+                    ordered_entries.push((entry, disp, tooltip));
+                }
+            }
+        }
+    }
+
+    // 2. Registered items (always used for `Registered`, `CreativePlusRegistered`, or when creative catalog was empty).
+    if ordered_entries.is_empty() || matches!(source, IndexSource::Registered | IndexSource::CreativePlusRegistered) {
+        let reg_keys = host.item_keys();
+        if !reg_keys.is_empty() {
+            for k in reg_keys {
+                if let Some(id) = ids.get(&k) {
+                    if id != "minecraft:air" {
+                        push_stack(host, ids, &mut seen, &mut stack_cache, &mut ordered_entries, ItemStack::of(k));
+                    }
+                }
+            }
+        } else {
+            let mut sorted_ids: Vec<(&String, ItemKey)> = id_to_key.iter().map(|(s, k)| (s, *k)).collect();
+            sorted_ids.sort_by(|a, b| a.0.cmp(b.0));
+            for (id, k) in sorted_ids {
+                if id != "minecraft:air" {
+                    push_stack(host, ids, &mut seen, &mut stack_cache, &mut ordered_entries, ItemStack::of(k));
+                }
+            }
+        }
+        // Add brewing potion variants when running in Registered mode.
+        for (entry, stack) in brewing_potions(host, id_to_key) {
+            let key = entry.identity();
+            if seen.insert(key.clone()) {
+                let disp = display_name(host, id_to_key, &entry.id, &entry.components);
+                let tooltip = build_search_tooltip(&entry, &disp);
+                stack_cache.insert(key, stack);
+                ordered_entries.push((entry, disp, tooltip));
+            }
+        }
+    }
+
+    // Apply requested ordering.
+    match order {
+        ItemOrder::Creative => {
+            // Already in creative tab display order!
+        }
+        ItemOrder::Id => {
+            ordered_entries.sort_by(|a, b| a.0.id.cmp(&b.0.id).then_with(|| a.0.components.cmp(&b.0.components)));
+        }
+        ItemOrder::Name => {
+            ordered_entries
+                .sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()).then_with(|| a.0.id.cmp(&b.0.id)));
+        }
+        ItemOrder::Registry => {
+            let reg_rank: HashMap<String, usize> = host
+                .item_keys()
+                .into_iter()
+                .filter_map(|k| ids.get(&k).cloned())
+                .enumerate()
+                .map(|(i, id)| (id, i))
+                .collect();
+            ordered_entries.sort_by_key(|(e, _, _)| (reg_rank.get(&e.id).copied().unwrap_or(usize::MAX), e.id.clone()));
+        }
+    }
+
+    let items = ordered_entries
+        .into_iter()
+        .map(|(entry, disp, tooltip)| {
+            let tags = index.item_tags.get(&entry.id).map(Vec::as_slice).unwrap_or(&[]);
+            let search = SearchItem::with_tooltip(entry.identity(), &disp, &tooltip, tags);
+            (entry, search)
+        })
+        .collect();
+
+    (items, stack_cache)
+}
+
+fn build_search_tooltip(entry: &ItemEntry, display_name: &str) -> String {
+    let mut parts = Vec::new();
+    if !display_name.is_empty() {
+        parts.push(display_name.to_owned());
+    }
+    if !entry.components.is_empty() {
+        parts.push(entry.components.clone());
+    }
+    parts.join(" ")
+}
+
 fn ingredient_entries(ingredient: &Ingredient) -> Vec<ItemEntry> {
     let mut ids: Vec<&String> =
         if ingredient.order.is_empty() { ingredient.items.iter().collect() } else { ingredient.order.iter().collect() };
@@ -89,7 +314,6 @@ fn template_entry(result: &RecipeTemplate, fallback: &Ingredient) -> Option<Item
     }
 }
 
-/// Extract output components string from a recipe JSON's `result.components` object, if any.
 fn json_result_components(recipe: &Recipe) -> String {
     let Some(map) = recipe.json.get("result").and_then(|r| r.get("components")).and_then(|c| c.as_object()) else {
         return String::new();
@@ -341,7 +565,6 @@ fn brewing_entry(host: &dyn ClientHost, recipe: &Recipe) -> Option<RecipeEntry> 
     })
 }
 
-/// Extract fluid inputs/outputs from a recipe JSON object without naming `serde_json` directly.
 macro_rules! json_fluids {
     ($json:expr, $keys:expr) => {{
         let mut out: Vec<FluidEntry> = Vec::new();
@@ -519,22 +742,22 @@ fn convert_recipe(host: &mut dyn ClientHost, ids: &HashMap<ItemKey, String>, rec
                 supports_tree: true,
             })
         }
-        // Modded or unknown recipe types: parse directly from JSON (even when `recipe.results` is empty!).
         _ => generic_entry(host, ids, recipe),
     }
 }
 
-/// Synthesize EMI's Fuel, Composting, Fluid Container, and Vanilla World Interaction recipes.
-fn add_builtin_world_recipes(
+/// Synthesize VanillaPlugin's Anvil Repairing, Grinding, Special Crafting, Fuel, Composting,
+/// Fluid Container, and World Interaction recipes.
+fn add_builtin_vanilla_recipes(
     host: &dyn ClientHost,
     ids: &HashMap<ItemKey, String>,
     id_to_key: &HashMap<String, ItemKey>,
     entries: &mut Vec<RecipeEntry>,
 ) {
-    // 1. Fuel & Composting recipes from Horizon's live resolved item components (`item_burn_time`, `item_compost_chance`).
     let mut sorted_items: Vec<(&String, ItemKey)> = id_to_key.iter().map(|(s, k)| (s, *k)).collect();
     sorted_items.sort_by(|a, b| a.0.cmp(b.0));
 
+    // 1. Fuel & Composting recipes from Horizon's live resolved item components.
     for (id, key) in &sorted_items {
         if let Some(ticks) = host.item_burn_time(*key).filter(|&t| t > 0) {
             entries.push(RecipeEntry {
@@ -556,7 +779,71 @@ fn add_builtin_world_recipes(
         }
     }
 
-    // 2. Fluid container recipes (vanilla water/lava buckets + any modded fluid with a bucket!).
+    // 2. Anvil Repairing & Grindstone (`VanillaPlugin.addRepair`).
+    add_anvil_and_grinding_recipes(host, id_to_key, &sorted_items, entries);
+
+    // 3. Additional Special Crafting recipes (`MapCloning`, `SuspiciousStew`, `RepairItem`).
+    if id_to_key.contains_key("minecraft:filled_map") && id_to_key.contains_key("minecraft:map") {
+        entries.push(RecipeEntry {
+            id: "emi:special/map_cloning".into(),
+            category: RecipeCategory::Crafting,
+            kind: RecipeKind::Crafting {
+                slots: normalize_shapeless_grid(vec![
+                    vec![ItemEntry::plain("minecraft:filled_map")],
+                    vec![ItemEntry::plain("minecraft:map")],
+                ]),
+                output: ItemEntry::with_count("minecraft:filled_map", 2),
+                shapeless: true,
+                note: tr(host, "special.map_copy", "copies the map"),
+            },
+            transferable: false,
+            supports_tree: false,
+        });
+    }
+    if id_to_key.contains_key("minecraft:suspicious_stew")
+        && id_to_key.contains_key("minecraft:bowl")
+        && id_to_key.contains_key("minecraft:red_mushroom")
+        && id_to_key.contains_key("minecraft:brown_mushroom")
+    {
+        let flowers: Vec<ItemEntry> = [
+            "minecraft:dandelion",
+            "minecraft:poppy",
+            "minecraft:blue_orchid",
+            "minecraft:allium",
+            "minecraft:azure_bluet",
+            "minecraft:red_tulip",
+            "minecraft:oxeye_daisy",
+            "minecraft:cornflower",
+            "minecraft:lily_of_the_valley",
+            "minecraft:wither_rose",
+            "minecraft:torchflower",
+        ]
+        .into_iter()
+        .filter(|id| id_to_key.contains_key(*id))
+        .map(ItemEntry::plain)
+        .collect();
+        if !flowers.is_empty() {
+            entries.push(RecipeEntry {
+                id: "emi:special/suspicious_stew".into(),
+                category: RecipeCategory::Crafting,
+                kind: RecipeKind::Crafting {
+                    slots: normalize_shapeless_grid(vec![
+                        vec![ItemEntry::plain("minecraft:red_mushroom")],
+                        vec![ItemEntry::plain("minecraft:brown_mushroom")],
+                        vec![ItemEntry::plain("minecraft:bowl")],
+                        flowers,
+                    ]),
+                    output: ItemEntry::plain("minecraft:suspicious_stew"),
+                    shapeless: true,
+                    note: String::new(),
+                },
+                transferable: false,
+                supports_tree: false,
+            });
+        }
+    }
+
+    // 4. Fluid container recipes (vanilla water/lava buckets + any modded fluid with a bucket).
     if let Some(fluids) = host.registry_entries("minecraft:fluid") {
         let mut fluid_ids: Vec<String> = fluids.into_iter().map(|f| f.to_string()).collect();
         fluid_ids.sort();
@@ -567,7 +854,6 @@ fn add_builtin_world_recipes(
             if let Some(bucket_key) = host.fluid_bucket(&fid) {
                 if let Some(bucket_id) = ids.get(&bucket_key) {
                     if bucket_id != "minecraft:air" && id_to_key.contains_key("minecraft:bucket") {
-                        // Bucket + Fluid (1000mB) -> Filled Bucket
                         entries.push(RecipeEntry {
                             id: format!("emi:fluid_fill/{fid}"),
                             category: RecipeCategory::WorldInteraction,
@@ -583,7 +869,6 @@ fn add_builtin_world_recipes(
                             transferable: false,
                             supports_tree: false,
                         });
-                        // Filled Bucket -> Empty Bucket + Fluid (1000mB)
                         entries.push(RecipeEntry {
                             id: format!("emi:fluid_empty/{fid}"),
                             category: RecipeCategory::WorldInteraction,
@@ -605,7 +890,55 @@ fn add_builtin_world_recipes(
         }
     }
 
-    // Water Bottle from Glass Bottle + Water (333 mB)
+    // 5. Fluid world interactions (water spring, cobblestone, stone, obsidian, basalt).
+    let push_fluid_world = |entries: &mut Vec<RecipeEntry>, id: &str, l: &str, r: &str, out: &str, note: &str| {
+        if id_to_key.contains_key(out) {
+            entries.push(RecipeEntry {
+                id: format!("emi:world/{id}"),
+                category: RecipeCategory::WorldInteraction,
+                kind: RecipeKind::WorldInteraction {
+                    left_items: Vec::new(),
+                    left_fluid: Some(FluidEntry::new(l, 1000)),
+                    right_items: Vec::new(),
+                    right_fluid: Some(FluidEntry::new(r, 1000)),
+                    output_item: Some(ItemEntry::plain(out)),
+                    output_fluid: None,
+                    note: note.to_owned(),
+                },
+                transferable: false,
+                supports_tree: false,
+            });
+        }
+    };
+    push_fluid_world(
+        entries,
+        "cobblestone_gen",
+        "minecraft:water",
+        "minecraft:lava",
+        "minecraft:cobblestone",
+        "flowing lava",
+    );
+    push_fluid_world(entries, "stone_gen", "minecraft:water", "minecraft:lava", "minecraft:stone", "water onto lava");
+    push_fluid_world(entries, "obsidian_gen", "minecraft:water", "minecraft:lava", "minecraft:obsidian", "lava source");
+    if id_to_key.contains_key("minecraft:basalt") && id_to_key.contains_key("minecraft:blue_ice") {
+        entries.push(RecipeEntry {
+            id: "emi:world/basalt_gen".into(),
+            category: RecipeCategory::WorldInteraction,
+            kind: RecipeKind::WorldInteraction {
+                left_items: vec![ItemEntry::plain("minecraft:blue_ice")],
+                left_fluid: None,
+                right_items: Vec::new(),
+                right_fluid: Some(FluidEntry::new("minecraft:lava", 1000)),
+                output_item: Some(ItemEntry::plain("minecraft:basalt")),
+                output_fluid: None,
+                note: "over soul soil".into(),
+            },
+            transferable: false,
+            supports_tree: false,
+        });
+    }
+
+    // Water Bottle & Mud
     if id_to_key.contains_key("minecraft:glass_bottle") && id_to_key.contains_key("minecraft:potion") {
         let water_bottle = potion_entry("minecraft:potion", "minecraft:water");
         entries.push(RecipeEntry {
@@ -642,7 +975,7 @@ fn add_builtin_world_recipes(
         }
     }
 
-    // 3. Concrete powder + Water -> Concrete (all 16 colors)
+    // 6. Concrete powder + Water -> Concrete
     for (id, _) in &sorted_items {
         if let Some(prefix) = id.strip_suffix("_concrete_powder") {
             let hardened = format!("{prefix}_concrete");
@@ -666,7 +999,7 @@ fn add_builtin_world_recipes(
         }
     }
 
-    // 4. Axe stripping (`<ns>:stripped_<base>` from `<ns>:<base>`)
+    // 7. Axe stripping, copper oxidation scraping, copper waxing & unwaxing
     let axes: Vec<ItemEntry> = [
         "minecraft:wooden_axe",
         "minecraft:stone_axe",
@@ -702,11 +1035,121 @@ fn add_builtin_world_recipes(
                         });
                     }
                 }
+                if let Some(base) = path.strip_prefix("waxed_") {
+                    let unwaxed = format!("{ns}:{base}");
+                    if id_to_key.contains_key(&unwaxed) {
+                        if id_to_key.contains_key("minecraft:honeycomb") {
+                            entries.push(RecipeEntry {
+                                id: format!("emi:world/wax/{ns}_{base}"),
+                                category: RecipeCategory::WorldInteraction,
+                                kind: RecipeKind::WorldInteraction {
+                                    left_items: vec![ItemEntry::plain(&unwaxed)],
+                                    left_fluid: None,
+                                    right_items: vec![ItemEntry::plain("minecraft:honeycomb")],
+                                    right_fluid: None,
+                                    output_item: Some(ItemEntry::plain(id.as_str())),
+                                    output_fluid: None,
+                                    note: String::new(),
+                                },
+                                transferable: false,
+                                supports_tree: false,
+                            });
+                        }
+                        entries.push(RecipeEntry {
+                            id: format!("emi:world/unwax/{ns}_{base}"),
+                            category: RecipeCategory::WorldInteraction,
+                            kind: RecipeKind::WorldInteraction {
+                                left_items: vec![ItemEntry::plain(id.as_str())],
+                                left_fluid: None,
+                                right_items: axes.clone(),
+                                right_fluid: None,
+                                output_item: Some(ItemEntry::plain(unwaxed)),
+                                output_fluid: None,
+                                note: String::new(),
+                            },
+                            transferable: false,
+                            supports_tree: false,
+                        });
+                    }
+                }
+                for (from_prefix, to_prefix) in
+                    [("oxidized_", "weathered_"), ("weathered_", "exposed_"), ("exposed_", "")]
+                {
+                    if let Some(rest) = path.strip_prefix(from_prefix) {
+                        let target = if to_prefix.is_empty() && rest == "copper" {
+                            format!("{ns}:copper_block")
+                        } else {
+                            format!("{ns}:{to_prefix}{rest}")
+                        };
+                        if id_to_key.contains_key(&target) {
+                            entries.push(RecipeEntry {
+                                id: format!("emi:world/scrape/{ns}_{path}"),
+                                category: RecipeCategory::WorldInteraction,
+                                kind: RecipeKind::WorldInteraction {
+                                    left_items: vec![ItemEntry::plain(id.as_str())],
+                                    left_fluid: None,
+                                    right_items: axes.clone(),
+                                    right_fluid: None,
+                                    output_item: Some(ItemEntry::plain(target)),
+                                    output_fluid: None,
+                                    note: String::new(),
+                                },
+                                transferable: false,
+                                supports_tree: false,
+                            });
+                        }
+                    }
+                }
             }
         }
     }
 
-    // 5. Tilling -> Farmland & Pathing -> Dirt Path
+    // 8. Pumpkin shearing -> Carved Pumpkin
+    if id_to_key.contains_key("minecraft:pumpkin")
+        && id_to_key.contains_key("minecraft:shears")
+        && id_to_key.contains_key("minecraft:carved_pumpkin")
+    {
+        entries.push(RecipeEntry {
+            id: "emi:world/carve_pumpkin".into(),
+            category: RecipeCategory::WorldInteraction,
+            kind: RecipeKind::WorldInteraction {
+                left_items: vec![ItemEntry::plain("minecraft:pumpkin")],
+                left_fluid: None,
+                right_items: vec![ItemEntry::plain("minecraft:shears")],
+                right_fluid: None,
+                output_item: Some(ItemEntry::plain("minecraft:carved_pumpkin")),
+                output_fluid: None,
+                note: "+ 4 pumpkin seeds".into(),
+            },
+            transferable: false,
+            supports_tree: false,
+        });
+    }
+
+    // 9. Tall flower bonemeal duplication
+    if id_to_key.contains_key("minecraft:bone_meal") {
+        for flower in ["minecraft:sunflower", "minecraft:lilac", "minecraft:rose_bush", "minecraft:peony"] {
+            if id_to_key.contains_key(flower) {
+                entries.push(RecipeEntry {
+                    id: format!("emi:world/bonemeal/{flower}"),
+                    category: RecipeCategory::WorldInteraction,
+                    kind: RecipeKind::WorldInteraction {
+                        left_items: vec![ItemEntry::plain(flower)],
+                        left_fluid: None,
+                        right_items: vec![ItemEntry::plain("minecraft:bone_meal")],
+                        right_fluid: None,
+                        output_item: Some(ItemEntry::plain(flower)),
+                        output_fluid: None,
+                        note: String::new(),
+                    },
+                    transferable: false,
+                    supports_tree: false,
+                });
+            }
+        }
+    }
+
+    // 10. Tilling & Pathing
     let hoes: Vec<ItemEntry> = [
         "minecraft:wooden_hoe",
         "minecraft:stone_hoe",
@@ -788,8 +1231,171 @@ fn add_builtin_world_recipes(
     }
 }
 
+/// Add VanillaPlugin's Anvil Repairing (material repair, tool+tool, enchanting) and Grinding recipes.
+fn add_anvil_and_grinding_recipes(
+    host: &dyn ClientHost,
+    id_to_key: &HashMap<String, ItemKey>,
+    sorted_items: &[(&String, ItemKey)],
+    entries: &mut Vec<RecipeEntry>,
+) {
+    let repair_materials: &[(&str, &str)] = &[
+        ("wooden_", "minecraft:oak_planks"),
+        ("stone_", "minecraft:cobblestone"),
+        ("iron_", "minecraft:iron_ingot"),
+        ("chainmail_", "minecraft:iron_ingot"),
+        ("golden_", "minecraft:gold_ingot"),
+        ("diamond_", "minecraft:diamond"),
+        ("netherite_", "minecraft:netherite_ingot"),
+        ("leather_", "minecraft:leather"),
+        ("turtle_", "minecraft:turtle_scute"),
+    ];
+    let gear_suffixes =
+        ["_sword", "_pickaxe", "_axe", "_shovel", "_hoe", "_helmet", "_chestplate", "_leggings", "_boots"];
+
+    let mut repairable: Vec<(&String, ItemKey)> = Vec::new();
+    for &(id, key) in sorted_items {
+        let is_gear = gear_suffixes.iter().any(|s| id.ends_with(s))
+            || matches!(
+                id.as_str(),
+                "minecraft:bow"
+                    | "minecraft:crossbow"
+                    | "minecraft:trident"
+                    | "minecraft:mace"
+                    | "minecraft:shield"
+                    | "minecraft:elytra"
+                    | "minecraft:fishing_rod"
+                    | "minecraft:flint_and_steel"
+                    | "minecraft:shears"
+                    | "minecraft:brush"
+            );
+        if !is_gear {
+            continue;
+        }
+        repairable.push((id, key));
+
+        // Material repair on Anvil
+        let mat = if id == "minecraft:elytra" {
+            Some("minecraft:phantom_membrane")
+        } else if id == "minecraft:shield" {
+            Some("minecraft:oak_planks")
+        } else if id == "minecraft:mace" {
+            Some("minecraft:breeze_rod")
+        } else {
+            let path = id.split_once(':').map_or(id.as_str(), |(_, p)| p);
+            repair_materials.iter().find(|(pre, _)| path.starts_with(pre)).map(|(_, m)| *m)
+        };
+        if let Some(material) = mat.filter(|m| id_to_key.contains_key(*m)) {
+            entries.push(RecipeEntry {
+                id: format!("emi:anvil/repair_mat/{id}"),
+                category: RecipeCategory::AnvilRepairing,
+                kind: RecipeKind::Anvil {
+                    left: vec![ItemEntry::plain(id.as_str())],
+                    right: vec![ItemEntry::plain(material)],
+                    output: ItemEntry::plain(id.as_str()),
+                    note: tr(host, "special.repair", "restores durability"),
+                },
+                transferable: false,
+                supports_tree: false,
+            });
+        }
+
+        // Tool + Tool repair on Anvil, Grindstone, and Crafting table
+        entries.push(RecipeEntry {
+            id: format!("emi:anvil/repair_tool/{id}"),
+            category: RecipeCategory::AnvilRepairing,
+            kind: RecipeKind::Anvil {
+                left: vec![ItemEntry::plain(id.as_str())],
+                right: vec![ItemEntry::plain(id.as_str())],
+                output: ItemEntry::plain(id.as_str()),
+                note: tr(host, "special.combine", "combines durability & enchants"),
+            },
+            transferable: false,
+            supports_tree: false,
+        });
+        entries.push(RecipeEntry {
+            id: format!("emi:grinding/repair/{id}"),
+            category: RecipeCategory::Grinding,
+            kind: RecipeKind::Grinding {
+                top: vec![ItemEntry::plain(id.as_str())],
+                bottom: vec![ItemEntry::plain(id.as_str())],
+                output: ItemEntry::plain(id.as_str()),
+                xp_range: None,
+                note: tr(host, "special.repair", "restores durability"),
+            },
+            transferable: false,
+            supports_tree: false,
+        });
+        entries.push(RecipeEntry {
+            id: format!("emi:grinding/disenchant/{id}"),
+            category: RecipeCategory::Grinding,
+            kind: RecipeKind::Grinding {
+                top: vec![ItemEntry::plain(id.as_str())],
+                bottom: Vec::new(),
+                output: ItemEntry::plain(id.as_str()),
+                xp_range: Some((1, 15)),
+                note: tr(host, "special.disenchant", "removes enchantments"),
+            },
+            transferable: false,
+            supports_tree: false,
+        });
+    }
+
+    // Enchanted book -> Grindstone disenchanting + Anvil enchanting (via live `host.enchantments()`)
+    let enchants = host.enchantments();
+    if id_to_key.contains_key("minecraft:enchanted_book") && id_to_key.contains_key("minecraft:book") {
+        for ench in &enchants {
+            if !ench.curse {
+                let min_cost = host.enchantment_min_cost(&ench.id, ench.max_level).unwrap_or(5).max(1) as u32;
+                let lo = (min_cost / 2).max(1);
+                let hi = min_cost.max(lo + 1);
+                let book_comp =
+                    format!("json:{{\"minecraft:stored_enchantments\":{{\"{}\":{}}}}}", ench.id, ench.max_level);
+                entries.push(RecipeEntry {
+                    id: format!("emi:grinding/book/{}", ench.id),
+                    category: RecipeCategory::Grinding,
+                    kind: RecipeKind::Grinding {
+                        top: vec![ItemEntry::with_components("minecraft:enchanted_book", 1, &book_comp)],
+                        bottom: Vec::new(),
+                        output: ItemEntry::plain("minecraft:book"),
+                        xp_range: Some((lo, hi)),
+                        note: String::new(),
+                    },
+                    transferable: false,
+                    supports_tree: false,
+                });
+            }
+        }
+        // Representative Anvil enchanting recipes per enchantable gear item
+        for &(id, key) in &repairable {
+            let supported_books: Vec<ItemEntry> = enchants
+                .iter()
+                .filter(|e| host.enchantment_supports(&e.id, key))
+                .map(|e| {
+                    let book_comp =
+                        format!("json:{{\"minecraft:stored_enchantments\":{{\"{}\":{}}}}}", e.id, e.max_level);
+                    ItemEntry::with_components("minecraft:enchanted_book", 1, book_comp)
+                })
+                .collect();
+            if !supported_books.is_empty() {
+                entries.push(RecipeEntry {
+                    id: format!("emi:anvil/enchant/{id}"),
+                    category: RecipeCategory::AnvilRepairing,
+                    kind: RecipeKind::Anvil {
+                        left: vec![ItemEntry::plain(id.as_str())],
+                        right: supported_books,
+                        output: ItemEntry::plain(id.as_str()),
+                        note: tr(host, "special.enchant", "applies enchantment"),
+                    },
+                    transferable: false,
+                    supports_tree: false,
+                });
+            }
+        }
+    }
+}
+
 /// Build the full `RecipeIndex` once per world load from Horizon's recipes, complete item tags,
-/// fluids, fuel, composting, world interactions, and server-loaded loot tables.
+/// fluids, fuel, composting, anvil, grinding, world interactions, and server-loaded loot tables.
 pub fn build_index(
     host: &mut dyn ClientHost,
     ids: &HashMap<ItemKey, String>,
@@ -814,16 +1420,12 @@ pub fn build_index(
         }
     }
 
-    // Add Fuel, Composting, Fluid Containers, and Vanilla World Interaction recipes.
-    add_builtin_world_recipes(host, ids, id_to_key, &mut entries);
+    add_builtin_vanilla_recipes(host, ids, id_to_key, &mut entries);
 
-    // Add Block Drops, Mob Drops, and Chest Loot from server-loaded loot tables.
     for table in loot_tables {
         entries.push(table.clone().into_recipe(|icon_id| id_to_key.contains_key(icon_id)));
     }
 
-    // Complete item tag discovery via `Tags::item_tags` + `Tags::name` (discovers ALL item tags,
-    // including tags that no recipe ever references!).
     let mut tags: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let tag_host = host.tags();
     for (&item_key, item_id) in ids {
@@ -835,7 +1437,6 @@ pub fn build_index(
             }
         }
     }
-    // Also resolve any recipe-referenced tags in case `item_tags` wasn't ready yet.
     for name in tag_names {
         if tags.contains_key(&name) {
             continue;
@@ -857,8 +1458,9 @@ pub fn build_index(
 }
 
 /// Discover all distinct potion variants produced or consumed by brewing recipes.
-pub fn potions(host: &dyn ClientHost, id_to_key: &HashMap<String, ItemKey>) -> Vec<Stack> {
-    let mut found: Vec<Stack> = Vec::new();
+fn brewing_potions(host: &dyn ClientHost, id_to_key: &HashMap<String, ItemKey>) -> Vec<(ItemEntry, ItemStack)> {
+    let mut found: Vec<(ItemEntry, ItemStack)> = Vec::new();
+    let mut seen: HashSet<StackKey> = HashSet::new();
     for recipe in host.recipes_of_type("minecraft:brewing").iter() {
         let Some(entry) = brewing_entry(host, recipe) else { continue };
         let RecipeKind::Brewing { bottle, output, .. } = entry.kind else { continue };
@@ -866,18 +1468,28 @@ pub fn potions(host: &dyn ClientHost, id_to_key: &HashMap<String, ItemKey>) -> V
             if item.components.is_empty() {
                 continue;
             }
-            let Some(&key) = id_to_key.get(&item.id) else { continue };
-            let stack = Stack { item: key, count: 1, components: item.components };
-            if !found.contains(&stack) {
-                found.push(stack);
+            if !seen.insert(item.identity()) {
+                continue;
+            }
+            if let Some(stack) = resolve_item_stack_uncached(host, id_to_key, &item) {
+                found.push((item, stack));
             }
         }
     }
     found
 }
 
-/// Human-readable display name for an `ItemEntry` (handles potion effect names).
+/// Human-readable display name for an `ItemEntry` (handles cached stacks, potions, enchanted books).
 pub fn display_name(host: &dyn ClientHost, id_to_key: &HashMap<String, ItemKey>, id: &str, components: &str) -> String {
+    if !components.is_empty() {
+        let entry = ItemEntry::with_components(id, 1, components);
+        if let Some(stack) = resolve_item_stack_uncached(host, id_to_key, &entry) {
+            let name = host.hover_name(&stack);
+            if !name.is_empty() {
+                return name;
+            }
+        }
+    }
     let effect = components.split("potion:\"").nth(1).and_then(|rest| rest.split('"').next());
     if let Some(effect) = effect {
         let (namespace, path) = id.split_once(':').unwrap_or(("minecraft", id));
@@ -895,24 +1507,50 @@ pub fn display_name(host: &dyn ClientHost, id_to_key: &HashMap<String, ItemKey>,
     crate::name_of(host, id)
 }
 
-/// Snapshot the local player's inventory into a `StackKey -> count` map.
+/// Snapshot the local player's inventory into a `StackKey -> count` map (component-aware).
 pub fn inventory_snapshot(host: &dyn ClientHost, ids: &HashMap<ItemKey, String>) -> HashMap<StackKey, u32> {
     let mut have = HashMap::new();
     let stacks = host.local_player().and_then(|player| player.inventory(host)).unwrap_or_default();
     for stack in stacks {
-        let Some(id) = ids.get(&stack.item()) else { continue };
-        *have.entry(StackKey::plain(id)).or_insert(0) += stack.count();
+        if let Some(entry) = stack_to_item_entry(host, ids, &stack) {
+            *have.entry(entry.identity()).or_insert(0) += entry.count;
+        }
     }
     have
 }
 
-/// Build an `ItemStack` for rendering in `DrawContext::gui_draw_item_with`, preserving potion
-/// components via `host.recipe_result(...)` when components are present.
+/// Build an `ItemStack` for rendering or creative giving, checking `cache` first and falling back
+/// to `host.item_from_json` / `host.recipe_result` for component-bearing stacks.
 pub fn resolve_item_stack(
+    host: &dyn ClientHost,
+    id_to_key: &HashMap<String, ItemKey>,
+    cache: &HashMap<StackKey, ItemStack>,
+    entry: &ItemEntry,
+) -> Option<ItemStack> {
+    if let Some(cached) = cache.get(&entry.identity()) {
+        if entry.count <= 1 {
+            return Some(cached.clone());
+        }
+    }
+    resolve_item_stack_uncached(host, id_to_key, entry)
+}
+
+pub fn resolve_item_stack_uncached(
     host: &dyn ClientHost,
     id_to_key: &HashMap<String, ItemKey>,
     entry: &ItemEntry,
 ) -> Option<ItemStack> {
+    if let Some(raw_json_obj) = entry.components.strip_prefix("json:") {
+        let json = format!(
+            "{{\"id\":\"{}\",\"count\":{},\"components\":{}}}",
+            entry.id,
+            entry.count.clamp(1, 99),
+            raw_json_obj
+        );
+        if let Ok(Some(stack)) = host.item_from_json(&json) {
+            return Some(stack);
+        }
+    }
     if let Some(potion_id) = entry.components.split("potion:\"").nth(1).and_then(|rest| rest.split('"').next()) {
         let json = format!(
             "{{\"id\":\"{}\",\"count\":{},\"components\":{{\"minecraft:potion_contents\":{{\"potion\":\"{}\"}}}}}}",
@@ -920,6 +1558,9 @@ pub fn resolve_item_stack(
             entry.count.clamp(1, 99),
             potion_id
         );
+        if let Ok(Some(stack)) = host.item_from_json(&json) {
+            return Some(stack);
+        }
         if let Ok(Some(stack)) = host.recipe_result(&json) {
             return Some(stack);
         }
@@ -928,8 +1569,7 @@ pub fn resolve_item_stack(
     ItemStack::new(key, entry.count.clamp(1, 99)).or_else(|| Some(ItemStack::of(key)))
 }
 
-/// Execute a non-crafting station `+` recipe transfer (Furnace, Blast Furnace, Smoker,
-/// Stonecutter, Smithing Table, Brewing Stand) via `MenuRef::click` and `MenuRef::click_button`.
+/// Execute a non-crafting station `+` recipe transfer via `MenuRef::click` and `MenuRef::click_button`.
 pub fn execute_station_transfer(
     host: &mut dyn ClientHost,
     ids: &HashMap<ItemKey, String>,
@@ -947,16 +1587,12 @@ pub fn execute_station_transfer(
     let cursor_empty = menu.carried(host).is_some_and(|c| c.is_none());
     let mut snapshots = Vec::with_capacity(slot_count);
     for idx in 0..slot_count {
-        let item = menu.slot(host, idx).flatten().and_then(|stack| {
-            let id = ids.get(&stack.item())?.clone();
-            Some(ItemEntry::with_count(id, stack.count().max(1)))
-        });
+        let item = menu.slot(host, idx).flatten().and_then(|stack| stack_to_item_entry(host, ids, &stack));
         snapshots.push(SlotSnapshot { item });
     }
 
     let stonecutter_button = if station == StationMenu::Stonecutter {
         if let RecipeKind::Stonecutting { input, .. } = &recipe.kind {
-            // Pick the input item the player actually has in slot 0 or inventory.
             let chosen_input = snapshots
                 .iter()
                 .filter_map(|s| s.item.as_ref())

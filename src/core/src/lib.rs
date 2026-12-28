@@ -1,6 +1,11 @@
-//! Pure, game-independent core of EMI for Horizon (ported from emilyploszaj/emi, MIT).
+//! Pure, game-independent core for EMI for Horizon.
+//!
+//! Zero external crate dependencies so it compiles fast in both unit tests and Horizon native/wasm builds.
 
 pub mod bom;
+pub mod chess;
+pub mod config;
+pub mod config_screen;
 pub mod creative_panel;
 pub mod favorites;
 pub mod history;
@@ -9,4 +14,5 @@ pub mod loot;
 pub mod model;
 pub mod recipes;
 pub mod search;
+pub mod sidebar;
 pub mod transfer;
