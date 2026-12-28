@@ -1,10 +1,10 @@
 id = "emi"
 name = "EMI"
-version = "0.5.0"
+version = "0.6.0"
 description = "EMI for Horizon: an item and recipe viewer."
 authors = ["fosoaq"]
 license = "MIT"
-credits = "A port of EMI by Emi (emilyploszaj/emi, MIT). The icon uses its EMI lettering."
+credits = "A port of EMI by Emi (emilyploszaj/emi, MIT), including its MIT-licensed GUI textures and icon lettering."
 homepage = "https://github.com/fosoaq/emi-horizon"
 issues = "https://github.com/fosoaq/emi-horizon/issues"
 api = "0.2"

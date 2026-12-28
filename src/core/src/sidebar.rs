@@ -1,12 +1,14 @@
 //! Unified four-side EMI SidebarManager, search bar, and bottom corner buttons
-//! (ported from `EmiScreenManager.java` & `ScreenSpace.java`, https://github.com/emilyploszaj/emi, MIT).
+//! (ported 1:1 from `EmiScreenManager.java` & `ScreenSpace.java`, https://github.com/emilyploszaj/emi, MIT).
 //!
-//! Renders identically on Survival, Container, Workstation, and Creative screens:
+//! Renders identically on Survival, Container, Workstation, Creative, and Recipe screens:
 //! - Left, Right, Top, Bottom sidebars with exclusion avoidance, margins, alignment, header, theme
+//! - 16x16 `<` / `>` page buttons (`buttons.png`) + 16x16 sidebar type icon button (`widgets.png`)
+//! - Centered `Page 1 / N` header text and 2px scroll indicator bar
 //! - Multiple cyclable pages per sidebar (`Index`, `Craftables`, `Favorites`, `LookupHistory`,
-//!   `CraftHistory`, `Empty`, `Chess`) + stacked subpanels
-//! - Bottom-center or sidebar-attached Search Bar with inventory-highlight indicator
-//! - Bottom-left `Config` (gear) and `Recipe Tree` buttons
+//!   `CraftHistory`, `Empty`, `Chess`) + stacked subpanels separated by `dash.png`
+//! - Bottom-center (`160x18`) or sidebar-attached Search Bar with inventory-highlight indicator
+//! - Bottom-left 20x20 `EMI` Config and Recipe Tree buttons (`buttons.png`)
 
 use crate::config::{
     EmiConfig, HeaderType, HorizontalAlign, SidebarConfig, SidebarSide, SidebarTheme, SidebarType, VerticalAlign,
@@ -16,7 +18,7 @@ use crate::layout::{SLOT_SIZE, rect_contains, wrap_index};
 const HEADER_H: f32 = 18.0;
 const SEARCH_H: f32 = 18.0;
 const CORNER_BTN: f32 = 20.0;
-const SUBPANEL_GAP: f32 = 5.0;
+const SUBPANEL_SEPARATOR_SIZE: f32 = 3.0;
 
 /// Per-sidebar runtime navigation state (active page index + scroll page per sidebar side).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -126,6 +128,7 @@ pub struct SubpanelLayout {
     pub kind: SidebarType,
     pub separator_y: f32,
     pub rect: [f32; 4],
+    pub rows: usize,
     pub page: usize,
     pub page_count: usize,
     pub slots: Vec<SidebarSlotLayout>,
@@ -137,12 +140,22 @@ pub struct SidebarPanelLayout {
     pub side: SidebarSide,
     pub kind: SidebarType,
     pub theme: SidebarTheme,
-    /// Outer exclusion bounding box including theme padding and header.
+    pub has_multiple_types: bool,
+    /// Outer exclusion bounding box including theme padding and header (`SidebarPanel.getBounds()`).
     pub panel: [f32; 4],
+    /// Exact item grid area `[tx, ty, tw * 18, th * 18]` (used by Modern `grid.png` and Vanilla 9-patch).
+    pub grid_rect: [f32; 4],
+    /// Header area `[tx, ty - 18, tw * 18, 18]` when visible.
     pub header: Option<[f32; 4]>,
+    /// 16x16 `<` page button at `[tx, ty - 18, 16, 16]`.
     pub prev_btn: Option<[f32; 4]>,
+    /// 16x16 `>` page button at `[tx + tw * 18 - 16, ty - 18, 16, 16]`.
     pub next_btn: Option<[f32; 4]>,
+    /// 16x16 sidebar type icon button (`SidebarButtonWidget`) at `[tx + 18, ty - 19, 16, 16]`.
     pub cycle_btn: Option<[f32; 4]>,
+    /// 2px scroll track `[tx + 18, ty - 4, tw * 18 - 36, 2]` when `page_count > 1 && columns > 2`.
+    pub scroll_track: Option<[f32; 4]>,
+    /// 2px white scroll thumb inside `scroll_track`.
     pub scroll_bar: Option<[f32; 4]>,
     pub page: usize,
     pub page_count: usize,
@@ -159,7 +172,7 @@ pub struct SidebarManagerLayout {
     pub search_box: Option<[f32; 4]>,
     pub config_btn: Option<[f32; 4]>,
     pub tree_btn: Option<[f32; 4]>,
-    /// Left edge of the right-hand sidebar (used to keep the right panel bright behind RecipeScreen).
+    /// Left edge of the right-hand sidebar.
     pub right_panel_left: Option<f32>,
 }
 
@@ -211,11 +224,11 @@ fn rects_overlap_x(x0: f32, x1: f32, r: [f32; 4]) -> bool {
     r[2] > 0.0 && r[3] > 0.0 && x0 < r[0] + r[2] && x1 > r[0]
 }
 
-fn theme_pad(theme: SidebarTheme) -> f32 {
+/// Exact `SidebarTheme.horizontalPadding` / `verticalPadding` (`SidebarTheme.java`).
+pub fn theme_pad(theme: SidebarTheme) -> f32 {
     match theme {
-        SidebarTheme::Vanilla => 7.0,
-        SidebarTheme::Modern => 3.0,
-        SidebarTheme::Transparent => 2.0,
+        SidebarTheme::Vanilla => 9.0,
+        SidebarTheme::Modern | SidebarTheme::Transparent => 0.0,
     }
 }
 
@@ -224,7 +237,7 @@ pub fn compute_sidebar_manager_layout(
     cfg: &EmiConfig,
     runtime: &SidebarManagerState,
     counts: SidebarCounts,
-    has_active_tree: bool,
+    _has_active_tree: bool,
     screen_w: f32,
     screen_h: f32,
     container_rect: [f32; 4],
@@ -240,18 +253,18 @@ pub fn compute_sidebar_manager_layout(
         };
     }
 
-    // Bottom-left corner buttons (`EmiScreenManager`: config at x=2, tree at x=24).
+    // Exact `EmiScreenManager.positionEmiButtons`: both `emi` (2, h-22) and `tree` (24, h-22)
+    // are visible whenever EMI is enabled (`ButtonVisibility.AUTO.resolve(!isDisabled()) == true`).
     let show_config = cfg.emi_config_button_visibility.visible(true);
-    let show_tree = cfg.recipe_tree_button_visibility.visible(has_active_tree);
-    let config_btn = show_config.then_some([2.0, (screen_h - CORNER_BTN - 2.0).max(2.0), CORNER_BTN, CORNER_BTN]);
+    let show_tree = cfg.recipe_tree_button_visibility.visible(true);
+    let btn_y = (screen_h - CORNER_BTN - 2.0).max(2.0).floor();
+    let config_btn = show_config.then_some([2.0, btn_y, CORNER_BTN, CORNER_BTN]);
     let tree_x = if show_config { 2.0 + CORNER_BTN + 2.0 } else { 2.0 };
-    let tree_btn = show_tree.then_some([tree_x, (screen_h - CORNER_BTN - 2.0).max(2.0), CORNER_BTN, CORNER_BTN]);
+    let tree_btn = show_tree.then_some([tree_x, btn_y, CORNER_BTN, CORNER_BTN]);
 
-    // Reserve bottom strip for corner buttons and centered search bar.
+    // Reserve bottom strip for corner buttons (`y = screen_h - 22`).
     let corner_reserved_h = if show_config || show_tree { CORNER_BTN + 4.0 } else { 0.0 };
-    let search_centered = cfg.center_search_bar
-        && cfg.search_sidebar != SidebarSide::None
-        && container_rect[1] + container_rect[3] + SEARCH_H + 6.0 <= screen_h;
+    let search_centered = cfg.center_search_bar && cfg.search_sidebar != SidebarSide::None;
 
     let mut panels = Vec::new();
     let mut right_panel_left = None;
@@ -264,9 +277,9 @@ pub fn compute_sidebar_manager_layout(
         };
         let search_attached_here = !search_centered && cfg.search_sidebar == side;
         let extra_bottom = if side == SidebarSide::Left {
-            corner_reserved_h.max(if search_attached_here { SEARCH_H + 4.0 } else { 0.0 })
+            corner_reserved_h + if search_attached_here { SEARCH_H + 3.0 } else { 0.0 }
         } else if search_attached_here {
-            SEARCH_H + 4.0
+            SEARCH_H + 5.0
         } else {
             0.0
         };
@@ -291,23 +304,31 @@ pub fn compute_sidebar_manager_layout(
         }
     }
 
-    // Place search box: centered under container window, or under the chosen search sidebar.
+    // Exact `EmiScreenManager.addWidgets` search box placement (`160x18` centered at `height - 21`,
+    // or matching the search sidebar width/x).
     let search_box = if cfg.search_sidebar == SidebarSide::None {
         None
     } else if search_centered {
-        let sw = container_rect[2].clamp(120.0, 200.0);
-        let sx = ((screen_w - sw) / 2.0).floor().max(if show_tree { tree_x + CORNER_BTN + 4.0 } else { 4.0 });
-        let sy = (screen_h - SEARCH_H - 3.0).floor();
+        let sw = 160.0_f32.min((screen_w - 100.0).max(80.0));
+        let min_x = if show_tree {
+            tree_x + CORNER_BTN + 2.0
+        } else if show_config {
+            24.0
+        } else {
+            2.0
+        };
+        let sx = ((screen_w - sw) / 2.0).floor().max(min_x);
+        let sy = (screen_h - 21.0).floor();
         Some([sx, sy, sw, SEARCH_H])
     } else if let Some(target) = panels.iter().find(|p| p.side == cfg.search_sidebar) {
-        let sw = target.panel[2].max(80.0);
-        let sx = target.panel[0].clamp(2.0, (screen_w - sw - 2.0).max(2.0));
-        let sy = (screen_h - SEARCH_H - 3.0).floor();
+        let sw = target.grid_rect[2].max(72.0);
+        let sx = target.grid_rect[0].clamp(2.0, (screen_w - sw - 2.0).max(2.0));
+        let sy =
+            if cfg.search_sidebar == SidebarSide::Left { (screen_h - 42.0).floor() } else { (screen_h - 21.0).floor() };
         Some([sx, sy, sw, SEARCH_H])
     } else {
-        // Fallback: bottom-right compact search bar so search never disappears.
-        let sw = 120.0_f32.min(screen_w - 60.0);
-        Some([(screen_w - sw - 4.0).max(2.0), (screen_h - SEARCH_H - 3.0).floor(), sw, SEARCH_H])
+        let sw = 160.0_f32.min((screen_w - 100.0).max(80.0));
+        Some([((screen_w - sw) / 2.0).floor(), (screen_h - 21.0).floor(), sw, SEARCH_H])
     };
 
     SidebarManagerLayout { panels, search_box, config_btn, tree_btn, right_panel_left }
@@ -327,35 +348,24 @@ fn compute_one_sidebar(
     extra_bottom: f32,
     search_centered: bool,
 ) -> Option<SidebarPanelLayout> {
-    let pad = theme_pad(cfg.theme);
+    let theme = if kind == SidebarType::Chess { SidebarTheme::Modern } else { cfg.theme };
+    let pad = theme_pad(theme);
     let [m_top, m_right, m_bottom, m_left] =
         [cfg.margins[0] as f32, cfg.margins[1] as f32, cfg.margins[2] as f32, cfg.margins[3] as f32];
 
-    // Available bounding rectangle for this side.
+    // Exact `EmiScreenManager.recalculate` bounds (`left = max(36, bounds.left)`, `right = min(w-36, bounds.right)`).
+    let left_edge = container_rect[0].max(SLOT_SIZE * 2.0);
+    let right_edge = (container_rect[0] + container_rect[2]).min(screen_w - SLOT_SIZE * 2.0);
+
     let (mut x0, mut y0, mut x1, mut y1) = match side {
-        SidebarSide::Left => (
-            m_left.max(2.0),
-            m_top.max(2.0),
-            (container_rect[0] - 6.0 - m_right).min(screen_w * 0.45),
-            screen_h - m_bottom.max(2.0) - extra_bottom,
-        ),
-        SidebarSide::Right => (
-            (container_rect[0] + container_rect[2] + 6.0 + m_left).max(screen_w * 0.55),
-            m_top.max(2.0),
-            screen_w - m_right.max(2.0),
-            screen_h - m_bottom.max(2.0) - extra_bottom,
-        ),
-        SidebarSide::Top => (
-            container_rect[0].max(m_left),
-            m_top.max(2.0),
-            (container_rect[0] + container_rect[2]).min(screen_w - m_right),
-            container_rect[1] - 4.0 - m_bottom,
-        ),
+        SidebarSide::Left => (m_left, m_top, left_edge - m_right, screen_h - m_bottom - extra_bottom),
+        SidebarSide::Right => (right_edge + m_left, m_top, screen_w - m_right, screen_h - m_bottom - extra_bottom),
+        SidebarSide::Top => (m_left, m_top, screen_w - m_right, container_rect[1] - m_bottom),
         SidebarSide::Bottom => (
-            container_rect[0].max(m_left),
-            container_rect[1] + container_rect[3] + 4.0 + m_top,
-            (container_rect[0] + container_rect[2]).min(screen_w - m_right),
-            screen_h - m_bottom - if search_centered { SEARCH_H + 6.0 } else { 2.0 },
+            m_left,
+            container_rect[1] + container_rect[3] + m_top,
+            screen_w - m_right,
+            screen_h - m_bottom - if search_centered { SEARCH_H + 5.0 } else { 0.0 },
         ),
         SidebarSide::None => return None,
     };
@@ -366,100 +376,81 @@ fn compute_one_sidebar(
             SidebarSide::Left => {
                 if rects_overlap_y(y0, y1, ex) && ex[0] < container_rect[0] && ex[0] + ex[2] > x0 {
                     if ex[0] <= x0 + 4.0 {
-                        x0 = (ex[0] + ex[2] + 4.0).max(x0);
+                        x0 = (ex[0] + ex[2] + 2.0).max(x0);
                     } else {
-                        x1 = x1.min(ex[0] - 4.0);
+                        x1 = x1.min(ex[0] - 2.0);
                     }
                 }
             }
             SidebarSide::Right => {
                 if rects_overlap_y(y0, y1, ex) && ex[0] + ex[2] > container_rect[0] + container_rect[2] && ex[0] < x1 {
                     if ex[0] + ex[2] >= x1 - 4.0 {
-                        x1 = x1.min(ex[0] - 4.0);
+                        x1 = x1.min(ex[0] - 2.0);
                     } else {
-                        x0 = x0.max(ex[0] + ex[2] + 4.0);
+                        x0 = x0.max(ex[0] + ex[2] + 2.0);
                     }
                 }
             }
             SidebarSide::Top => {
                 if rects_overlap_x(x0, x1, ex) && ex[1] < container_rect[1] && ex[1] + ex[3] > y0 {
-                    y1 = y1.min(ex[1] - 4.0);
+                    y1 = y1.min(ex[1] - 2.0);
                 }
             }
             SidebarSide::Bottom => {
                 if rects_overlap_x(x0, x1, ex) && ex[1] + ex[3] > container_rect[1] + container_rect[3] && ex[1] < y1 {
-                    y0 = y0.max(ex[1] + ex[3] + 4.0);
+                    y0 = y0.max(ex[1] + ex[3] + 2.0);
                 }
             }
             SidebarSide::None => {}
         }
     }
 
-    let avail_w = x1 - x0;
-    let avail_h = y1 - y0;
-    let max_fit_cols = ((avail_w - pad * 2.0) / SLOT_SIZE).floor().max(0.0) as usize;
+    let x_min = x0 + pad;
+    let x_max = x1 - pad;
+    let y_min = y0 + pad;
+    let y_max = y1 - pad;
+    let x_span = x_max - x_min;
+    let y_span = y_max - y_min;
+
     let min_cols = if kind == SidebarType::Chess { 8 } else { 2 };
     let desired_max_cols = if kind == SidebarType::Chess { 8 } else { (cfg.columns as usize).max(1) };
-    let max_cols = max_fit_cols.min(desired_max_cols);
+    let max_cols = ((x_span / SLOT_SIZE).floor().max(0.0) as usize).min(desired_max_cols);
     if max_cols < min_cols {
         return None;
     }
 
-    let show_header = cfg.header == HeaderType::Visible && (kind != SidebarType::Empty || cfg.pages.len() > 1);
-    let header_space = if show_header { HEADER_H + 2.0 } else { 0.0 };
-    let max_fit_rows = ((avail_h - pad * 2.0 - header_space) / SLOT_SIZE).floor().max(0.0) as usize;
-    if max_fit_rows == 0 {
-        return None;
-    }
+    let show_header = cfg.header == HeaderType::Visible;
+    let header_offset = if show_header { HEADER_H } else { 0.0 };
 
-    // Reserve rows for subpanels if space allows.
+    // Reserve rows for subpanels (`EmiScreenManager.java:290-294`).
     let mut sub_specs: Vec<(usize, SidebarType, usize)> = Vec::new();
     let mut sub_reserved_h = 0.0_f32;
-    let mut remaining_rows = max_fit_rows;
+    let mut avail_rows_budget = cfg.rows as usize;
     if kind != SidebarType::Chess {
+        let total_fit_rows = ((y_span - header_offset) / SLOT_SIZE).floor().max(0.0) as usize;
+        let mut remaining_fit = total_fit_rows;
         for (si, sub) in cfg.subpanels.iter().enumerate() {
             let need_rows = (sub.rows as usize).clamp(1, 12);
-            let sub_h = SUBPANEL_GAP + need_rows as f32 * SLOT_SIZE;
-            if remaining_rows > need_rows + 1
-                && avail_h - pad * 2.0 - header_space - sub_reserved_h - sub_h >= SLOT_SIZE
-            {
+            let sub_h = need_rows as f32 * SLOT_SIZE + SUBPANEL_SEPARATOR_SIZE;
+            if remaining_fit > need_rows && y_span - header_offset - sub_reserved_h - sub_h >= SLOT_SIZE {
                 sub_specs.push((si, sub.kind, need_rows));
                 sub_reserved_h += sub_h;
-                remaining_rows = remaining_rows.saturating_sub(need_rows + 1);
+                remaining_fit = remaining_fit.saturating_sub(need_rows);
+                avail_rows_budget = avail_rows_budget.saturating_sub(need_rows);
             }
         }
     }
 
-    let item_count = counts.count_for(kind);
-    let max_main_rows = (((avail_h - pad * 2.0 - header_space - sub_reserved_h) / SLOT_SIZE).floor().max(0.0) as usize)
-        .min(if kind == SidebarType::Chess { 8 } else { (cfg.rows as usize).max(1) });
+    let max_main_rows = (((y_span - header_offset - sub_reserved_h) / SLOT_SIZE).floor().max(0.0) as usize)
+        .min(if kind == SidebarType::Chess { 8 } else { avail_rows_budget.max(1) });
     if max_main_rows == 0 || (kind == SidebarType::Chess && max_main_rows < 8) {
         return None;
     }
 
-    // For empty Favorites (with no other pages and no subpanels), hide cleanly so survival inventory stays uncluttered.
-    if kind == SidebarType::Favorites && item_count == 0 && cfg.pages.len() == 1 && sub_specs.is_empty() {
-        return None;
-    }
-
-    // Determine actual columns & rows (shrink-wrap small panels like Favorites, fill full width for Index/Craftables).
-    let (columns, used_rows) = if kind == SidebarType::Chess {
-        (8, 8)
-    } else if kind == SidebarType::Empty {
-        (max_cols.min(4).max(2), 0)
-    } else if kind == SidebarType::Favorites && sub_specs.is_empty() && item_count < max_cols * max_main_rows {
-        let cols = if cfg.pages.len() > 1 {
-            item_count.clamp(3.min(max_cols), max_cols)
-        } else {
-            item_count.clamp(min_cols.min(max_cols), max_cols)
-        };
-        let rows = item_count.div_ceil(cols).clamp(1, max_main_rows);
-        (cols, rows)
-    } else {
-        (max_cols, max_main_rows)
-    };
-
-    let per_page = (columns * used_rows.max(1)).max(1);
+    let columns = if kind == SidebarType::Chess { 8 } else { max_cols };
+    let used_rows = if kind == SidebarType::Chess { 8 } else { max_main_rows };
+    let item_count = counts.count_for(kind);
+    let per_page = (columns * used_rows).max(1);
     let page_count =
         if kind == SidebarType::Empty || kind == SidebarType::Chess { 1 } else { item_count.div_ceil(per_page).max(1) };
     let page = wrap_index(state.page as isize, page_count);
@@ -468,52 +459,62 @@ fn compute_one_sidebar(
 
     let grid_w = columns as f32 * SLOT_SIZE;
     let main_grid_h = used_rows as f32 * SLOT_SIZE;
-    let panel_w = (grid_w + pad * 2.0).max(if show_header { 68.0 } else { 0.0 }).min(avail_w);
-    let panel_h = (pad * 2.0 + header_space + main_grid_h + sub_reserved_h).min(avail_h).max(header_space + pad * 2.0);
 
-    let panel_x = match cfg.align_h {
-        HorizontalAlign::Left => x0,
-        HorizontalAlign::Center => x0 + ((avail_w - panel_w) / 2.0).floor().max(0.0),
-        HorizontalAlign::Right => (x1 - panel_w).max(x0),
+    // Exact `EmiScreenManager.java:340-354` alignment for `tx` and `ty`.
+    let hl = x_min;
+    let hr = (x_max - grid_w).max(hl);
+    let cx = (x0 + x1) / 2.0;
+    let tx = match cfg.align_h {
+        HorizontalAlign::Left => hl,
+        HorizontalAlign::Center => (cx - grid_w / 2.0).clamp(hl, hr),
+        HorizontalAlign::Right => hr,
     }
     .floor();
-    let panel_y = match cfg.align_v {
-        VerticalAlign::Top => y0,
-        VerticalAlign::Center => y0 + ((avail_h - panel_h) / 2.0).floor().max(0.0),
-        VerticalAlign::Bottom => (y1 - panel_h).max(y0),
+
+    let vt = y_min + header_offset;
+    let vb = (y_max - main_grid_h - sub_reserved_h).max(vt);
+    let cy = (y0 + y1) / 2.0;
+    let ty = match cfg.align_v {
+        VerticalAlign::Top => vt,
+        VerticalAlign::Center => (cy - (main_grid_h + sub_reserved_h) / 2.0 + header_offset / 2.0).clamp(vt, vb),
+        VerticalAlign::Bottom => vb,
     }
     .floor();
-    let panel = [panel_x, panel_y, panel_w, panel_h];
 
-    let (header, prev_btn, next_btn, cycle_btn, scroll_bar) = if show_header {
-        let hx = panel_x + pad;
-        let hy = panel_y + pad;
-        let hw = (panel_w - pad * 2.0).max(36.0);
-        let h_rect = [hx, hy, hw, HEADER_H - 2.0];
-        let prev = [hx, hy + 1.0, 12.0, 12.0];
-        let next = [hx + hw - 12.0, hy + 1.0, 12.0, 12.0];
-        // Center header area cycles sidebar page types when multiple pages are configured.
-        let cycle = (cfg.pages.len() > 1).then_some([hx + 14.0, hy + 1.0, (hw - 28.0).max(12.0), 12.0]);
-        let bar = if page_count > 1 {
-            let seg_w = (hw / page_count as f32).max(6.0);
-            let seg_x = hx + (page as f32 / page_count as f32) * (hw - seg_w);
-            Some([seg_x, hy + HEADER_H - 3.0, seg_w, 2.0])
+    let total_grid_h = main_grid_h + sub_reserved_h;
+    let panel = [tx - pad, ty - pad - header_offset, grid_w + pad * 2.0, total_grid_h + pad * 2.0 + header_offset];
+    let grid_rect = [tx, ty, grid_w, main_grid_h];
+
+    // Exact `SidebarPanel.updateWidgetPosition` & `drawHeader` (`EmiScreenManager.java:1654-1700`).
+    let (header, prev_btn, next_btn, cycle_btn, scroll_track, scroll_bar) = if show_header {
+        let h_rect = [tx, ty - HEADER_H, grid_w, HEADER_H];
+        let prev = [tx, ty - HEADER_H, 16.0, 16.0];
+        let next = [tx + grid_w - 16.0, ty - HEADER_H, 16.0, 16.0];
+        let cycle = (columns >= 3).then_some([tx + 18.0, ty - HEADER_H - 1.0, 16.0, 16.0]);
+        let (track, bar) = if page_count > 1 && columns > 2 {
+            let sl = tx + 18.0;
+            let sw = (grid_w - 36.0).max(4.0);
+            let sy = ty - 4.0;
+            let seg_w = (sw / page_count as f32).floor().max(1.0);
+            let seg_x = if page == page_count - 1 {
+                sl + sw - seg_w
+            } else {
+                sl + (sw * page as f32 / page_count as f32).floor()
+            };
+            (Some([sl, sy, sw, 2.0]), Some([seg_x, sy, seg_w, 2.0]))
         } else {
-            None
+            (None, None)
         };
-        (Some(h_rect), Some(prev), Some(next), cycle, bar)
+        (Some(h_rect), Some(prev), Some(next), cycle, track, bar)
     } else {
-        (None, None, None, None, None)
+        (None, None, None, None, None, None)
     };
-
-    let grid_x = panel_x + ((panel_w - grid_w) / 2.0).floor();
-    let grid_y = panel_y + pad + header_space;
 
     let mut slots = Vec::with_capacity(end.saturating_sub(start));
     if kind == SidebarType::Chess {
         for sq in 0..64 {
-            let sx = grid_x + (sq % 8) as f32 * SLOT_SIZE;
-            let sy = grid_y + (sq / 8) as f32 * SLOT_SIZE;
+            let sx = tx + (sq % 8) as f32 * SLOT_SIZE;
+            let sy = ty + (sq / 8) as f32 * SLOT_SIZE;
             slots.push(SidebarSlotLayout {
                 index: sq,
                 rect: [sx, sy, SLOT_SIZE, SLOT_SIZE],
@@ -524,8 +525,8 @@ fn compute_one_sidebar(
         for (local, idx) in (start..end).enumerate() {
             let col = local % columns;
             let row = local / columns;
-            let sx = grid_x + col as f32 * SLOT_SIZE;
-            let sy = grid_y + row as f32 * SLOT_SIZE;
+            let sx = tx + col as f32 * SLOT_SIZE;
+            let sy = ty + row as f32 * SLOT_SIZE;
             slots.push(SidebarSlotLayout {
                 index: idx,
                 rect: [sx, sy, SLOT_SIZE, SLOT_SIZE],
@@ -534,12 +535,12 @@ fn compute_one_sidebar(
         }
     }
 
-    // Lay out subpanels below main grid.
+    // Lay out subpanels below main grid (`EmiScreenManager.java:1624-1628`).
     let mut subpanels = Vec::with_capacity(sub_specs.len());
-    let mut sub_y = grid_y + main_grid_h;
+    let mut sub_y = ty + main_grid_h;
     for (si, sub_kind, sub_rows) in sub_specs {
-        let sep_y = sub_y + 2.0;
-        let sg_y = sub_y + SUBPANEL_GAP;
+        let sg_y = sub_y + SUBPANEL_SEPARATOR_SIZE;
+        let sep_y = sg_y - 2.0;
         let sub_count = counts.count_for(sub_kind);
         let sub_per_page = (columns * sub_rows).max(1);
         let sub_page_count = sub_count.div_ceil(sub_per_page).max(1);
@@ -551,7 +552,7 @@ fn compute_one_sidebar(
         for (local, idx) in (sub_start..sub_end).enumerate() {
             let col = local % columns;
             let row = local / columns;
-            let sx = grid_x + col as f32 * SLOT_SIZE;
+            let sx = tx + col as f32 * SLOT_SIZE;
             let sy = sg_y + row as f32 * SLOT_SIZE;
             sub_slots.push(SidebarSlotLayout {
                 index: idx,
@@ -564,7 +565,8 @@ fn compute_one_sidebar(
             subpanel_index: si,
             kind: sub_kind,
             separator_y: sep_y,
-            rect: [grid_x, sg_y, grid_w, sub_h],
+            rect: [tx, sg_y, grid_w, sub_h],
+            rows: sub_rows,
             page: sub_page,
             page_count: sub_page_count,
             slots: sub_slots,
@@ -575,12 +577,15 @@ fn compute_one_sidebar(
     Some(SidebarPanelLayout {
         side,
         kind,
-        theme: cfg.theme,
+        theme,
+        has_multiple_types: cfg.pages.len() > 1,
         panel,
+        grid_rect,
         header,
         prev_btn,
         next_btn,
         cycle_btn,
+        scroll_track,
         scroll_bar,
         page,
         page_count,
@@ -603,8 +608,8 @@ pub fn hit_test_sidebar_manager(layout: &SidebarManagerLayout, mx: f32, my: f32)
         return SidebarHit::SearchBox;
     }
     for panel in &layout.panels {
-        if !rect_contains(panel.panel, mx, my) {
-            continue;
+        if panel.cycle_btn.is_some_and(|r| rect_contains(r, mx, my)) {
+            return SidebarHit::CycleType(panel.side);
         }
         if panel.prev_btn.is_some_and(|r| rect_contains(r, mx, my)) {
             return SidebarHit::PrevPage(panel.side);
@@ -612,8 +617,8 @@ pub fn hit_test_sidebar_manager(layout: &SidebarManagerLayout, mx: f32, my: f32)
         if panel.next_btn.is_some_and(|r| rect_contains(r, mx, my)) {
             return SidebarHit::NextPage(panel.side);
         }
-        if panel.cycle_btn.is_some_and(|r| rect_contains(r, mx, my)) {
-            return SidebarHit::CycleType(panel.side);
+        if !rect_contains(panel.panel, mx, my) {
+            continue;
         }
         for slot in &panel.slots {
             if rect_contains(slot.rect, mx, my) {

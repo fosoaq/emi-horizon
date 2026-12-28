@@ -1,6 +1,8 @@
 //! Pure layout, state, filtering, and interaction model for EMI's in-game Config Screen
 //! (ported from `ConfigScreen.java` & `ConfigEntryWidget.java`, https://github.com/emilyploszaj/emi, MIT).
 
+use std::collections::BTreeSet;
+
 use crate::config::{ConfigPreset, EmiConfig, KeyBind, SidebarSide, SidebarSubpanel, SidebarType};
 use crate::layout::rect_contains;
 
@@ -139,13 +141,16 @@ pub struct ConfigRowSpec {
     pub modified: bool,
 }
 
-/// Persistent UI state of the open EMI Config Screen.
+/// Persistent UI state of the open EMI Config Screen (`ConfigScreen.java` & `ConfigPresetScreen.java`).
 #[derive(Clone, Debug)]
 pub struct ConfigScreenState {
     pub active_tab: ConfigTab,
+    pub presets_open: bool,
+    pub collapsed_groups: BTreeSet<&'static str>,
     pub search: String,
     pub search_focused: bool,
     pub scroll: f32,
+    pub presets_scroll: f32,
     pub listening_bind: Option<ConfigField>,
     pub backup: EmiConfig,
 }
@@ -154,9 +159,12 @@ impl ConfigScreenState {
     pub fn open(current: &EmiConfig) -> Self {
         Self {
             active_tab: ConfigTab::All,
+            presets_open: false,
+            collapsed_groups: BTreeSet::new(),
             search: String::new(),
             search_focused: false,
             scroll: 0.0,
+            presets_scroll: 0.0,
             listening_bind: None,
             backup: current.clone(),
         }
@@ -165,17 +173,54 @@ impl ConfigScreenState {
     pub fn is_listening(&self) -> bool {
         self.listening_bind.is_some()
     }
+
+    pub fn toggle_group(&mut self, id: &'static str) {
+        if !self.collapsed_groups.remove(id) {
+            self.collapsed_groups.insert(id);
+        }
+    }
+
+    /// Count how many config lines differ from `backup` (`ConfigScreen.updateChanges`).
+    pub fn change_count(&self, current: &EmiConfig) -> usize {
+        let a = self.backup.to_text();
+        let b = current.to_text();
+        let a_lines: Vec<&str> = a.lines().filter(|l| l.contains('=')).collect();
+        let b_lines: Vec<&str> = b.lines().filter(|l| l.contains('=')).collect();
+        let mut diff = 0usize;
+        let max_len = a_lines.len().max(b_lines.len());
+        for i in 0..max_len {
+            if a_lines.get(i) != b_lines.get(i) {
+                diff += 1;
+            }
+        }
+        diff
+    }
 }
 
-/// Laid-out group header inside the scrollable list.
+/// Left-edge vertical category jump icon (`ConfigJumpButton.java`, `config.png`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ConfigJumpLayout {
+    pub id: &'static str,
+    pub title_key: &'static str,
+    pub title_fallback: &'static str,
+    pub rect: [f32; 4],
+    pub u: f32,
+    pub v: f32,
+    pub is_subgroup: bool,
+}
+
+/// Laid-out collapsible group or subgroup header inside the scrollable list.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ConfigGroupLayout {
+    pub id: &'static str,
     pub rect: [f32; 4],
     pub title_key: &'static str,
     pub title_fallback: &'static str,
+    pub is_subgroup: bool,
+    pub collapsed: bool,
 }
 
-/// Laid-out interactive config row inside the scrollable list.
+/// Laid-out interactive config row inside the scrollable list (`ConfigEntryWidget.java`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ConfigRowLayout {
     pub field: ConfigField,
@@ -190,20 +235,29 @@ pub struct ConfigRowLayout {
     pub minus_btn: Option<[f32; 4]>,
     pub plus_btn: Option<[f32; 4]>,
     pub reset_btn: Option<[f32; 4]>,
+    pub in_subgroup: bool,
+    pub end_subgroup: bool,
+    pub is_preset: bool,
 }
 
-/// Complete computed geometry for one frame of the EMI Config Screen.
+/// Complete computed geometry for one frame of the full-screen EMI Config / Presets Screen.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ConfigScreenLayout {
     pub panel: [f32; 4],
+    pub title_pos: [f32; 2],
+    pub presets_open: bool,
+    pub change_count: usize,
     pub search_box: [f32; 4],
     pub tabs: Vec<(ConfigTab, [f32; 4])>,
+    pub jump_buttons: Vec<ConfigJumpLayout>,
     pub list_clip: [f32; 4],
     pub scrollbar_track: Option<[f32; 4]>,
     pub scrollbar_thumb: Option<[f32; 4]>,
     pub max_scroll: f32,
     pub groups: Vec<ConfigGroupLayout>,
     pub rows: Vec<ConfigRowLayout>,
+    pub presets_btn: Option<[f32; 4]>,
+    pub global_btn: Option<[f32; 4]>,
     pub revert_btn: [f32; 4],
     pub defaults_btn: [f32; 4],
     pub done_btn: [f32; 4],
@@ -214,6 +268,10 @@ pub struct ConfigScreenLayout {
 pub enum ConfigHit {
     SearchBox,
     Tab(ConfigTab),
+    Jump(&'static str),
+    GroupToggle(&'static str),
+    Presets,
+    GlobalToggle,
     Primary(ConfigField),
     Minus(ConfigField),
     Plus(ConfigField),
@@ -1113,125 +1171,293 @@ pub enum ConfigMutation {
     SetBind(KeyBind),
 }
 
-/// Compute geometry for the EMI Config Screen (`ConfigScreen.java`).
+fn group_meta(title_key: &'static str) -> (&'static str, bool) {
+    match title_key {
+        "config.group.general" => ("general", false),
+        "config.group.search" => ("general.search", true),
+        "config.group.ui" => ("ui", false),
+        "config.group.recipe_screen" => ("ui.recipe_screen", true),
+        "config.group.left_sidebar" => ("ui.left_sidebar", true),
+        "config.group.right_sidebar" => ("ui.right_sidebar", true),
+        "config.group.top_sidebar" => ("ui.top_sidebar", true),
+        "config.group.bottom_sidebar" => ("ui.bottom_sidebar", true),
+        "config.group.binds" => ("binds", false),
+        "config.group.dev" => ("dev", false),
+        "config.group.presets" => ("presets", false),
+        _ => ("general", false),
+    }
+}
+
+fn parent_group_of(group_id: &'static str) -> Option<&'static str> {
+    if group_id.starts_with("general.") {
+        Some("general")
+    } else if group_id.starts_with("ui.") {
+        Some("ui")
+    } else if group_id.starts_with("binds.") {
+        Some("binds")
+    } else {
+        None
+    }
+}
+
+/// Compute the scroll offset needed to jump to `target_group_id` (`ConfigScreen.jump`).
+pub fn jump_scroll_offset(cfg: &EmiConfig, state: &ConfigScreenState, target_group_id: &str) -> f32 {
+    let specs = build_config_rows(cfg, ConfigTab::All, &state.search, state.listening_bind);
+    let mut y = 0.0_f32;
+    let mut cur_group: &'static str = "general";
+    for spec in &specs {
+        if spec.tab == ConfigTab::Presets {
+            continue;
+        }
+        if let Some((tk, _)) = spec.group_title {
+            let (gid, _) = group_meta(tk);
+            cur_group = gid;
+            if gid == target_group_id {
+                return y.max(0.0);
+            }
+            let parent_hidden = parent_group_of(gid).is_some_and(|p| state.collapsed_groups.contains(p));
+            if !parent_hidden {
+                y += 24.0;
+            }
+        }
+        let hidden = state.collapsed_groups.contains(cur_group)
+            || parent_group_of(cur_group).is_some_and(|p| state.collapsed_groups.contains(p));
+        if !hidden {
+            y += 24.0;
+        }
+    }
+    0.0
+}
+
+/// Compute geometry for the full-screen EMI Config Screen (`ConfigScreen.java`) or Presets Screen (`ConfigPresetScreen.java`).
 pub fn compute_config_screen_layout(
     cfg: &EmiConfig,
     state: &ConfigScreenState,
     screen_w: f32,
     screen_h: f32,
 ) -> ConfigScreenLayout {
-    let pw = (screen_w - 32.0).clamp(280.0, 460.0).floor();
-    let ph = (screen_h - 24.0).clamp(180.0, 340.0).floor();
-    let px = ((screen_w - pw) / 2.0).floor().max(8.0);
-    let py = ((screen_h - ph) / 2.0).floor().max(8.0);
-    let panel = [px, py, pw, ph];
+    let panel = [0.0, 0.0, screen_w, screen_h];
+    let title_pos = [(screen_w / 2.0).floor(), 16.0];
+    let presets_open = state.presets_open || state.active_tab == ConfigTab::Presets;
+    let change_count = state.change_count(cfg);
 
-    // Search box across the top inside the panel.
-    let search_box = [px + 10.0, py + 22.0, pw - 20.0, 16.0];
+    let list_top = 40.0;
+    let list_bottom = (screen_h - if presets_open { 40.0 } else { 60.0 }).max(list_top + 40.0);
+    let list_h = list_bottom - list_top;
+    let list_clip = [0.0, list_top, screen_w, list_h];
 
-    // Category jump tabs below search box.
-    let tab_y = py + 42.0;
-    let tab_count = ConfigTab::ALL.len() as f32;
-    let tab_gap = 3.0;
-    let tab_w = ((pw - 20.0 - tab_gap * (tab_count - 1.0)) / tab_count).floor().max(28.0);
-    let mut tabs = Vec::with_capacity(ConfigTab::ALL.len());
-    for (i, &t) in ConfigTab::ALL.iter().enumerate() {
-        let tx = px + 10.0 + i as f32 * (tab_w + tab_gap);
-        tabs.push((t, [tx, tab_y, tab_w, 14.0]));
-    }
+    let row_w = (screen_w - 60.0).min(400.0).max(200.0).floor();
+    let row_x = ((screen_w - row_w) / 2.0).floor();
 
-    // Scrollable list area.
-    let list_y = tab_y + 18.0;
-    let footer_h = 26.0;
-    let list_h = (ph - (list_y - py) - footer_h - 6.0).max(40.0);
-    let list_w = pw - 26.0;
-    let list_clip = [px + 10.0, list_y, list_w, list_h];
+    let fw = (((screen_w - 40.0).min(400.0).max(200.0)) / 4.0).floor() * 4.0;
+    let fx = ((screen_w - fw) / 2.0).floor();
 
-    let specs = build_config_rows(cfg, state.active_tab, &state.search, state.listening_bind);
+    let (search_box, presets_btn, global_btn) = if presets_open {
+        ([0.0; 4], None, None)
+    } else {
+        (
+            [fx + 2.0, (screen_h - 52.0).floor(), (fw / 2.0 - 2.0).max(60.0), 20.0],
+            Some([fx + fw / 2.0 + 2.0, (screen_h - 52.0).floor(), (fw / 2.0 - 24.0).max(40.0), 20.0]),
+            Some([fx + fw - 20.0, (screen_h - 52.0).floor(), 20.0, 20.0]),
+        )
+    };
+    let revert_btn = [fx + 2.0, (screen_h - 30.0).floor(), (fw / 2.0 - 2.0).max(60.0), 20.0];
+    let done_btn = [fx + fw / 2.0 + 2.0, (screen_h - 30.0).floor(), (fw / 2.0 - 2.0).max(60.0), 20.0];
+    let defaults_btn = [0.0; 4];
 
-    let group_h = 16.0;
-    let row_h = 22.0;
-    let mut content_h = 2.0_f32;
-    for spec in &specs {
-        if spec.group_title.is_some() {
-            content_h += group_h;
+    // Left-edge vertical jump buttons from `config.png` (`ConfigScreen.java:279-314`).
+    let mut jump_buttons = Vec::new();
+    if !presets_open {
+        let mut jumps: Vec<(&'static str, &'static str, &'static str, f32, f32, bool)> = vec![
+            ("general", "config.group.general", "General", 0.0, 0.0, false),
+            ("general.search", "config.group.search", "Search", 16.0, 0.0, true),
+            ("ui", "config.group.ui", "Interface", 0.0, 16.0, false),
+            ("ui.left_sidebar", "config.group.left_sidebar", "Left sidebar", 16.0, 16.0, true),
+            ("ui.right_sidebar", "config.group.right_sidebar", "Right sidebar", 32.0, 16.0, true),
+            ("ui.top_sidebar", "config.group.top_sidebar", "Top sidebar", 48.0, 16.0, true),
+            ("ui.bottom_sidebar", "config.group.bottom_sidebar", "Bottom sidebar", 64.0, 16.0, true),
+            ("binds", "config.group.binds", "Keybinds", 0.0, 32.0, false),
+            ("dev", "config.group.dev", "Developer", 0.0, 48.0, false),
+        ];
+        let space = list_h - 10.0;
+        if (jumps.len() as f32) * 16.0 > space {
+            jumps.retain(|j| j.0 != "general.search");
         }
-        content_h += row_h;
+        if (jumps.len() as f32) * 16.0 > space {
+            jumps.retain(|j| j.0 != "ui.top_sidebar" && j.0 != "ui.bottom_sidebar");
+        }
+        if (jumps.len() as f32) * 16.0 > space {
+            jumps.retain(|j| j.0 != "ui.left_sidebar" && j.0 != "ui.right_sidebar");
+        }
+        let mut jy = (list_top + (list_h - jumps.len() as f32 * 16.0) / 2.0).floor();
+        for (id, tk, tf, u, v, is_sub) in jumps {
+            jump_buttons.push(ConfigJumpLayout {
+                id,
+                title_key: tk,
+                title_fallback: tf,
+                rect: [2.0 + if is_sub { 8.0 } else { 0.0 }, jy, 16.0, 16.0],
+                u,
+                v,
+                is_subgroup: is_sub,
+            });
+            jy += 16.0;
+        }
     }
-    content_h += 4.0;
 
+    let query = if presets_open { "" } else { state.search.as_str() };
+    let filter_tab = if presets_open { ConfigTab::Presets } else { state.active_tab };
+    let raw_specs = build_config_rows(cfg, filter_tab, query, state.listening_bind);
+    let specs: Vec<ConfigRowSpec> = raw_specs
+        .into_iter()
+        .filter(|s| if presets_open { s.tab == ConfigTab::Presets } else { s.tab != ConfigTab::Presets })
+        .collect();
+
+    let item_h = 20.0;
+    let pad = 4.0;
+    let step = item_h + pad;
+
+    // First pass: calculate total logical height accounting for collapsed groups.
+    let mut visible_items: Vec<(
+        Option<(&'static str, &'static str, &'static str, bool)>,
+        Option<ConfigRowSpec>,
+        bool,
+    )> = Vec::with_capacity(specs.len() + 12);
+    let mut cur_group: &'static str = "general";
+    let mut cur_is_sub = false;
+    for spec in specs {
+        if let Some((tk, tf)) = spec.group_title {
+            let (gid, is_sub) = group_meta(tk);
+            cur_group = gid;
+            cur_is_sub = is_sub;
+            let parent_collapsed = parent_group_of(gid).is_some_and(|p| state.collapsed_groups.contains(p));
+            if !parent_collapsed {
+                visible_items.push((Some((gid, tk, tf, is_sub)), None, false));
+            }
+        }
+        let collapsed = !presets_open
+            && state.search.trim().is_empty()
+            && (state.collapsed_groups.contains(cur_group)
+                || parent_group_of(cur_group).is_some_and(|p| state.collapsed_groups.contains(p)));
+        if !collapsed {
+            visible_items.push((None, Some(spec), cur_is_sub));
+        }
+    }
+
+    let content_h = 4.0 + visible_items.len() as f32 * step + 4.0;
     let max_scroll = (content_h - list_h).max(0.0);
-    let scroll = state.scroll.clamp(0.0, max_scroll);
+    let raw_scroll = if presets_open { state.presets_scroll } else { state.scroll };
+    let scroll = raw_scroll.clamp(0.0, max_scroll);
 
     let mut groups = Vec::new();
     let mut rows = Vec::new();
-    let mut cy = list_y + 2.0 - scroll;
+    let mut cy = list_top + 4.0 - scroll;
 
-    for spec in specs {
-        if let Some((title_key, title_fallback)) = spec.group_title {
-            groups.push(ConfigGroupLayout { rect: [list_clip[0], cy, list_w, group_h], title_key, title_fallback });
-            cy += group_h;
+    for idx in 0..visible_items.len() {
+        let (hdr, spec_opt, in_sub) = &visible_items[idx];
+        if let Some((gid, tk, tf, is_sub)) = hdr {
+            groups.push(ConfigGroupLayout {
+                id: gid,
+                rect: [row_x, cy, row_w, item_h],
+                title_key: tk,
+                title_fallback: tf,
+                is_subgroup: *is_sub,
+                collapsed: state.collapsed_groups.contains(gid),
+            });
+            cy += step;
+            continue;
         }
-        let r = [list_clip[0], cy, list_w, row_h - 2.0];
-        let reset_w = 16.0;
-        let reset_btn =
-            if spec.modified { Some([r[0] + r[2] - reset_w - 2.0, r[1] + 2.0, reset_w, 16.0]) } else { None };
-        let ctrl_right = r[0] + r[2] - reset_w - 6.0;
-        let (primary_btn, minus_btn, plus_btn) = match &spec.control {
-            ConfigControlKind::IntStepper { .. } => {
-                let plus = [ctrl_right - 16.0, r[1] + 2.0, 16.0, 16.0];
-                let val_box = [ctrl_right - 56.0, r[1] + 2.0, 38.0, 16.0];
-                let minus = [ctrl_right - 74.0, r[1] + 2.0, 16.0, 16.0];
-                (val_box, Some(minus), Some(plus))
-            }
-            ConfigControlKind::Pages(_) | ConfigControlKind::Subpanels(_) => {
-                ([ctrl_right - 134.0, r[1] + 2.0, 134.0, 16.0], None, None)
-            }
-            _ => ([ctrl_right - 96.0, r[1] + 2.0, 96.0, 16.0], None, None),
-        };
-        rows.push(ConfigRowLayout {
-            field: spec.field,
-            rect: r,
-            label_pos: [r[0] + 4.0, r[1] + 6.0],
-            label_key: spec.label_key,
-            label_fallback: spec.label_fallback,
-            tooltip_key: spec.tooltip_key,
-            tooltip_fallback: spec.tooltip_fallback,
-            control: spec.control,
-            primary_btn,
-            minus_btn,
-            plus_btn,
-            reset_btn,
-        });
-        cy += row_h;
+        let Some(spec) = spec_opt else { continue };
+        let next_is_same_sub = visible_items.get(idx + 1).is_some_and(|(nh, _, nsub)| nh.is_none() && *nsub && *in_sub);
+        let end_subgroup = *in_sub && !next_is_same_sub;
+
+        let rx = if *in_sub && !presets_open { row_x + 10.0 } else { row_x };
+        let rw = if *in_sub && !presets_open { row_w - 10.0 } else { row_w };
+        let r = [rx, cy, rw, item_h];
+
+        if presets_open {
+            let bw = 200.0_f32.min(rw);
+            let bx = rx + ((rw - bw) / 2.0).floor();
+            rows.push(ConfigRowLayout {
+                field: spec.field,
+                rect: r,
+                label_pos: [bx + 6.0, cy + 6.0],
+                label_key: spec.label_key,
+                label_fallback: spec.label_fallback,
+                tooltip_key: spec.tooltip_key,
+                tooltip_fallback: spec.tooltip_fallback,
+                control: spec.control.clone(),
+                primary_btn: [bx, cy, bw, item_h],
+                minus_btn: None,
+                plus_btn: None,
+                reset_btn: None,
+                in_subgroup: false,
+                end_subgroup: false,
+                is_preset: true,
+            });
+        } else {
+            let reset_w = 20.0;
+            let reset_btn = if spec.modified { Some([rx + rw - reset_w, cy, reset_w, item_h]) } else { None };
+            let ctrl_right = if reset_btn.is_some() { rx + rw - reset_w - 2.0 } else { rx + rw };
+            let btn_w = 150.0_f32.min((rw * 0.45).max(96.0)).floor();
+            let (primary_btn, minus_btn, plus_btn) = match &spec.control {
+                ConfigControlKind::IntStepper { .. } => {
+                    let plus = [ctrl_right - 20.0, cy, 20.0, item_h];
+                    let val_box = [ctrl_right - 74.0, cy, 52.0, item_h];
+                    let minus = [ctrl_right - 96.0, cy, 20.0, item_h];
+                    (val_box, Some(minus), Some(plus))
+                }
+                ConfigControlKind::Pages(_) | ConfigControlKind::Subpanels(_) => {
+                    ([ctrl_right - btn_w, cy, btn_w, item_h], None, None)
+                }
+                _ => ([ctrl_right - btn_w, cy, btn_w, item_h], None, None),
+            };
+            rows.push(ConfigRowLayout {
+                field: spec.field,
+                rect: r,
+                label_pos: [rx + 6.0, cy + 6.0],
+                label_key: spec.label_key,
+                label_fallback: spec.label_fallback,
+                tooltip_key: spec.tooltip_key,
+                tooltip_fallback: spec.tooltip_fallback,
+                control: spec.control.clone(),
+                primary_btn,
+                minus_btn,
+                plus_btn,
+                reset_btn,
+                in_subgroup: *in_sub,
+                end_subgroup,
+                is_preset: false,
+            });
+        }
+        cy += step;
     }
 
     let (scrollbar_track, scrollbar_thumb) = if max_scroll > 0.5 {
-        let track = [list_clip[0] + list_w + 3.0, list_y, 5.0, list_h];
-        let thumb_h = ((list_h / content_h) * list_h).clamp(18.0, list_h);
-        let thumb_y = list_y + (scroll / max_scroll) * (list_h - thumb_h);
-        (Some(track), Some([track[0], thumb_y, track[2], thumb_h]))
+        let sx = (row_x + row_w + 6.0).min(screen_w - 8.0);
+        let track = [sx, list_top, 6.0, list_h];
+        let thumb_h = ((list_h * list_h) / content_h).clamp(32.0, list_h.max(32.0)).floor();
+        let thumb_y = (list_top + (scroll / max_scroll) * (list_h - thumb_h)).floor();
+        (Some(track), Some([sx, thumb_y, 6.0, thumb_h]))
     } else {
         (None, None)
     };
 
-    // Footer buttons: Revert | Reset Defaults | Done.
-    let fy = py + ph - 22.0;
-    let btn_w = ((pw - 32.0) / 3.0).floor().clamp(64.0, 110.0);
-    let revert_btn = [px + 10.0, fy, btn_w, 16.0];
-    let defaults_btn = [px + ((pw - btn_w) / 2.0).floor(), fy, btn_w, 16.0];
-    let done_btn = [px + pw - 10.0 - btn_w, fy, btn_w, 16.0];
-
     ConfigScreenLayout {
         panel,
+        title_pos,
+        presets_open,
+        change_count,
         search_box,
-        tabs,
+        tabs: Vec::new(),
+        jump_buttons,
         list_clip,
         scrollbar_track,
         scrollbar_thumb,
         max_scroll,
         groups,
         rows,
+        presets_btn,
+        global_btn,
         revert_btn,
         defaults_btn,
         done_btn,
@@ -1240,27 +1466,32 @@ pub fn compute_config_screen_layout(
 
 /// Hit-test `(mx, my)` against `ConfigScreenLayout`.
 pub fn hit_test_config_screen(layout: &ConfigScreenLayout, mx: f32, my: f32) -> ConfigHit {
-    if !rect_contains(layout.panel, mx, my) {
-        return ConfigHit::Outside;
-    }
-    if rect_contains(layout.search_box, mx, my) {
+    if !layout.presets_open && rect_contains(layout.search_box, mx, my) {
         return ConfigHit::SearchBox;
     }
-    for &(tab, r) in &layout.tabs {
-        if rect_contains(r, mx, my) {
-            return ConfigHit::Tab(tab);
-        }
+    if layout.presets_btn.is_some_and(|r| rect_contains(r, mx, my)) {
+        return ConfigHit::Presets;
+    }
+    if layout.global_btn.is_some_and(|r| rect_contains(r, mx, my)) {
+        return ConfigHit::GlobalToggle;
     }
     if rect_contains(layout.revert_btn, mx, my) {
         return ConfigHit::Revert;
     }
-    if rect_contains(layout.defaults_btn, mx, my) {
-        return ConfigHit::Defaults;
-    }
     if rect_contains(layout.done_btn, mx, my) {
         return ConfigHit::Done;
     }
+    for jb in &layout.jump_buttons {
+        if rect_contains(jb.rect, mx, my) {
+            return ConfigHit::Jump(jb.id);
+        }
+    }
     if rect_contains(layout.list_clip, mx, my) {
+        for g in &layout.groups {
+            if rect_contains(g.rect, mx, my) && !layout.presets_open {
+                return ConfigHit::GroupToggle(g.id);
+            }
+        }
         for row in &layout.rows {
             if !rect_contains(row.rect, mx, my) {
                 continue;

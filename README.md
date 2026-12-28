@@ -25,10 +25,12 @@ public mod API (no mixins), so one source tree compiles against stock Horizon (n
   - 36-entry search history (`Up` / `Down`), right-click to clear, and **double-click inventory
     search highlight** (yellow border dimming non-matching slots in your inventory and open
     containers).
-- **In-Game EMI Configuration Screen** (`⚙` button at bottom-left of any inventory/container screen):
-  - Searchable, tabbed settings (`All`, `General`, `UI`, `Sidebars`, `Binds`, `Dev`, `Presets`),
-    per-row reset, `Revert`, `Reset defaults`, and **6 one-click presets** (`Productive`,
-    `Recipe Book+`, `Low distraction`, `Empty search craftables`, `Extended binds`, `Defaults`).
+- **In-Game EMI Configuration Screen** (`EMI` button at bottom-left of any inventory/container screen):
+  - Full-screen Minecraft menu layout with animated 3-color rotating EMI title, left-edge section
+    jump icons (`config.png`), collapsible groups and subgroups with tree lines, vanilla toggle
+    (`true`/`false`), enum, numeric stepper, and keybind buttons, live search, `Reset`, and
+    a dedicated **Presets** screen (`Productive`, `Recipe Book+`, `Low distraction`, `Empty search
+    craftables`, `Extended binds`, `Restore defaults`).
   - Persisted to `emi-client.toml` via Horizon's config system, with legacy Options > Mods > EMI
     settings kept in sync.
   - **15 rebindable keybinds** (with `Ctrl`/`Shift`/`Alt` modifier capture), including `Ctrl+O`
@@ -36,6 +38,9 @@ public mod API (no mixins), so one source tree compiles against stock Horizon (n
     `Backspace` (History Back), `Ctrl+D` (Default recipe), `Ctrl+C` (Copy ID), and Edit Mode hiding.
 - **Centered Recipe Screen** (left-click / `R` for Recipes, right-click / `U` for Uses, over any
   slot in inventories, containers, creative tabs, or sidebars):
+  - Opens as a clean standalone vertically centered screen over the blurred live world (without the
+    inventory drawn behind it), rendered with EMI's nine-patch panels, overlapping category tabs,
+    slot/arrow/flame widgets, and `buttons.png` controls, flanked by EMI sidebars.
   - Full `VanillaPlugin` category ordering: **Crafting**, **Smelting**, **Blasting**, **Smoking**,
     **Campfire Cooking**, **Stonecutting**, **Smithing**, **Anvil Repairing** (material repair,
     tool combining, and enchanting via live enchantment registry), **Grinding** (repair and
@@ -52,7 +57,7 @@ public mod API (no mixins), so one source tree compiles against stock Horizon (n
   - **`+` Fill button** on Crafting, Furnace, Blast Furnace, Smoker, Stonecutter (including recipe
     button selection), Smithing Table, and Brewing Stand (`Shift+click` for max; hovering highlights
     missing ingredients in red).
-- **Interactive Recipe Tree (Bill of Materials)** (`T` button on recipes or bottom-left corner):
+- **Full-Screen Interactive Recipe Tree (Bill of Materials)** (`Tree` button on recipes or bottom-left corner):
   - Node-by-node crafting graph with **drag-to-pan** and **scroll-to-zoom**, orthogonal connectors,
     and leftover-aware raw/missing/leftover totals.
   - Left-click any node to open the **Recipe Resolution Picker** (tag substitutions and alternative

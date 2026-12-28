@@ -241,5 +241,10 @@
   "emi.config.preset.low_distraction": "Low distraction",
   "emi.config.preset.empty_search_craftable": "空の検索クラフト可能",
   "emi.config.preset.author_binds": "推奨設定",
-  "emi.config.preset.defaults": "初期設定に戻す"
+  "emi.config.preset.defaults": "初期設定に戻す",
+  "emi.bom.total_cost": "合計コスト",
+  "emi.bom.welcome": "EMIレシピツリーへようこそ",
+  "emi.bom.no_tree": "レシピツリーが設定されていません。レシピのツリーボタンをクリックしてください。",
+  "emi.bom.random_hint": "またはCtrl+Rでランダムなレシピツリーを生成できます。",
+  "emi.config.reset": "リセット"
 }

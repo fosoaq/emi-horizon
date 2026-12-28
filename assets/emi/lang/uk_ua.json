@@ -241,5 +241,10 @@
   "emi.config.preset.low_distraction": "Low distraction",
   "emi.config.preset.empty_search_craftable": "Empty search craftables",
   "emi.config.preset.author_binds": "Extended binds",
-  "emi.config.preset.defaults": "Restore defaults"
+  "emi.config.preset.defaults": "Restore defaults",
+  "emi.bom.total_cost": "Загальна вартість",
+  "emi.bom.welcome": "Дерево рецептів EMI",
+  "emi.bom.no_tree": "Дерево рецептів ще не вибрано. Натисніть кнопку дерева на будь-якому рецепті.",
+  "emi.bom.random_hint": "Або натисніть Ctrl+R, щоб відкрити випадкове дерево рецептів.",
+  "emi.config.reset": "Скинути"
 }

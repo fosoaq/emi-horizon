@@ -50,15 +50,21 @@ the EMI 1.21 port has been implemented and verified.
       avoidance, and Favorites drag-and-drop reordering (`v0.5.0`).
 - [x] Exact Creative-tab item ordering (`built_creative_tabs()` / `creative_tabs()` /
       `creative_search_items()`) and component-preserving Creative catalog indexing (`v0.5.0`).
-- [x] Full in-game **EMI Configuration Screen** (`⚙` button, 7 tabs, live search, 6 one-click
-      presets, 15 rebindable keybinds with modifiers, `emi-client.toml` persistence) (`v0.5.0`).
+- [x] Full in-game **EMI Configuration Screen** and **Presets Screen** (full-screen menu layout,
+      animated 3-color `EmiNameWidget`, left-edge `config.png` jump icons, collapsible groups and
+      subgroups, vanilla controls, live search, 6 one-click presets, 15 rebindable keybinds with
+      modifiers, `emi-client.toml` persistence) (`v0.6.0`).
+- [x] Pixel-accurate EMI GUI rendering using upstream MIT EMI texture sheets (`background.png`,
+      `buttons.png`, `widgets.png`, `config.png`, `dash.png`, `grid.png`, `pieces.png`), standalone
+      vertically centered Recipe Screen over blurred live world (no inventory behind), and full-screen
+      interactive `BoMScreen` (`v0.6.0`).
 - [x] Full EMI search syntax (`@mod`, `#tag`, `$tooltip`, `/regex/`, `"quotes"`, `-negation`,
       `|`, `&`, `*`), 36-entry search history, and double-click inventory search highlight (`v0.5.0`).
 - [x] Index Edit mode (`Ctrl+Click` / `Ctrl+Shift+Click` to hide stacks or IDs, persisted to
       `hidden.txt`) and `Ctrl+O` global visibility toggle (`v0.5.0`).
 - [x] 12 languages (`en_us`, `ru_ru`, `de_de`, `fr_fr`, `es_es`, `pt_br`, `zh_cn`, `ja_jp`,
-      `ko_kr`, `uk_ua`, `pl_pl`, `it_it`) with 243 keys each and automated 100% key parity tests
-      (`v0.5.0`).
+      `ko_kr`, `uk_ua`, `pl_pl`, `it_it`) with 248 keys each and automated 100% key parity tests
+      (`v0.6.0`).
 
 ## Releases & CI
 

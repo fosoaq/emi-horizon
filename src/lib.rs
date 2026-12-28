@@ -33,7 +33,7 @@ use emi_core::chess::ChessBoard;
 use emi_core::config::{CheatMode, EmiConfig, ItemOrder, KeyBind, SidebarSide, SidebarType};
 use emi_core::config_screen::{
     ConfigField, ConfigHit, ConfigMutation, ConfigScreenState, compute_config_screen_layout, hit_test_config_screen,
-    mutate_config_field,
+    jump_scroll_offset, mutate_config_field,
 };
 use emi_core::history::History;
 use emi_core::layout::{
@@ -55,7 +55,7 @@ use mod_api::{
     LootTableLoadEvent, RegisterConfigsEvent, RenderFramePostEvent, ScreenCharTypedPreEvent, ScreenClosingEvent,
     ScreenExclusionAreasEvent, ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent,
     ScreenMouseButtonReleasedPreEvent, ScreenMouseDraggedPreEvent, ScreenMouseScrolledPreEvent,
-    ScreenRenderForegroundEvent, ScreenRenderPostEvent,
+    ScreenRenderForegroundEvent, ScreenRenderPostEvent, ScreenRenderPreEvent,
 };
 
 pub(crate) const ID: &str = "emi";
@@ -492,6 +492,25 @@ impl State {
         self.pending.push(PendingAction::SaveHidden);
     }
 
+    fn is_emi_screen_open(&self) -> bool {
+        self.config_screen.is_some() || self.history.is_open()
+    }
+
+    fn is_bom_open(&self) -> bool {
+        self.config_screen.is_none() && self.history.current().is_some_and(RecipeScreenState::is_bom)
+    }
+
+    fn is_recipe_screen_open(&self) -> bool {
+        self.config_screen.is_none() && self.history.current().is_some_and(|s| !s.is_bom())
+    }
+
+    fn active_tree_recipe_id(&self) -> Option<&str> {
+        match &self.active_tree {
+            Some(RecipeScreenState::Bom { recipe, .. }) if !recipe.id.is_empty() => Some(&recipe.id),
+            _ => None,
+        }
+    }
+
     fn open_recipes(&mut self, entry: &ItemEntry, uses: bool) {
         let tabs = if uses { self.index.uses_for(entry) } else { self.index.recipes_for(entry) };
         if let Some(screen) = RecipeScreenState::recipes(tabs) {
@@ -543,12 +562,19 @@ impl State {
     }
 
     fn open_active_tree(&mut self) {
+        self.bom_pan = [0.0, 0.0];
+        self.bom_zoom = 0;
         if let Some(tree) = self.active_tree.clone() {
             self.history.open(tree);
-            self.search_focused = false;
-        } else if let Some(first) = self.index.tree_recipes_all().first().copied().cloned() {
-            self.open_bom(first);
+        } else {
+            self.history.open(RecipeScreenState::bom_empty());
         }
+        self.search_focused = false;
+    }
+
+    fn open_config_screen(&mut self) {
+        self.config_screen = Some(ConfigScreenState::open(&self.config));
+        self.search_focused = false;
     }
 
     fn sync_active_tree_from_history(&mut self) {
@@ -590,6 +616,7 @@ impl State {
             search_focused: self.search_focused,
             search_highlight: self.search_highlight,
             drag_fav_from: self.drag_fav_from,
+            tick: self.tick_counter,
         }
     }
 
@@ -601,8 +628,11 @@ impl State {
             .collect()
     }
 
-    fn current_sidebar_layout(&self) -> SidebarManagerLayout {
-        let ext = self.filtered_exclusions();
+    fn current_sidebar_layout_with_container(
+        &self,
+        container_rect: [f32; 4],
+        ext: &[[f32; 4]],
+    ) -> SidebarManagerLayout {
         compute_sidebar_manager_layout(
             &self.config,
             &self.sidebar_state,
@@ -610,9 +640,61 @@ impl State {
             self.active_tree.is_some(),
             self.last_screen_size[0],
             self.last_screen_size[1],
-            self.last_container_rect,
-            &ext,
+            container_rect,
+            ext,
         )
+    }
+
+    fn current_sidebar_layout(&self) -> SidebarManagerLayout {
+        let ext = self.filtered_exclusions();
+        self.current_sidebar_layout_with_container(self.last_container_rect, &ext)
+    }
+
+    /// Compute coordinated `(RecipeScreen, SidebarManager)` layouts when `RecipeScreen` is open,
+    /// using the Recipe Screen's outer bounds as the central exclusion box so EMI sidebars flank
+    /// the centered Recipe Screen identically to upstream `RecipeScreen.java`.
+    fn current_recipe_and_sidebars(&self, host: &dyn ClientHost) -> Option<(ScreenLayout, SidebarManagerLayout)> {
+        let state = self.history.current()?;
+        let bom = self.current_bom(host);
+        let station = Self::open_station(host);
+        let opts = RecipeScreenOpts::from_config(&self.config, self.bom_crafting_mode, self.bom_pan, self.bom_zoom);
+        if state.is_bom() {
+            let layout = compute_layout_full(
+                state,
+                self.last_screen_size[0],
+                self.last_screen_size[1],
+                None,
+                bom.as_ref(),
+                station,
+                &self.defaults,
+                opts,
+            );
+            let sb = self.current_sidebar_layout();
+            return Some((layout, sb));
+        }
+        let initial = compute_layout_full(
+            state,
+            self.last_screen_size[0],
+            self.last_screen_size[1],
+            None,
+            None,
+            station,
+            &self.defaults,
+            opts,
+        );
+        let sb = self.current_sidebar_layout_with_container(initial.outer, &[]);
+        let left_r = sb.panel(SidebarSide::Left).map(|p| p.panel[0] + p.panel[2]);
+        let layout = compute_layout_full(
+            state,
+            self.last_screen_size[0],
+            self.last_screen_size[1],
+            sb.right_panel_left,
+            None,
+            station,
+            &self.defaults,
+            opts.with_left_panel_right(left_r),
+        );
+        Some((layout, sb))
     }
 
     fn current_bom(&self, host: &dyn ClientHost) -> Option<BomReport> {
@@ -624,21 +706,7 @@ impl State {
     }
 
     fn current_layout(&self, host: &dyn ClientHost) -> Option<ScreenLayout> {
-        let state = self.history.current()?;
-        let bom = self.current_bom(host);
-        let station = Self::open_station(host);
-        let opts = RecipeScreenOpts::from_config(&self.config, self.bom_crafting_mode, self.bom_pan, self.bom_zoom)
-            .with_left_panel_right(self.last_left_panel_right);
-        Some(compute_layout_full(
-            state,
-            self.last_screen_size[0],
-            self.last_screen_size[1],
-            self.last_right_panel_left,
-            bom.as_ref(),
-            station,
-            &self.defaults,
-            opts,
-        ))
+        self.current_recipe_and_sidebars(host).map(|(layout, _)| layout)
     }
 
     fn cycle_tick(&self) -> usize {
@@ -920,15 +988,11 @@ impl Hooks for Emi {
     fn item_tooltip(&self, _host: &dyn ClientHost, event: &mut mod_api::ItemTooltipEvent<'_>) {
         let Ok(state) = self.state.try_lock() else { return };
         let [mx, my] = state.last_mouse;
-        if state.config_screen.is_some() {
+        if state.is_emi_screen_open() {
             event.lines.clear();
             return;
         }
         if state.config.enabled && state.last_own_exclusions.iter().any(|r| rect_contains(*r, mx, my)) {
-            event.lines.clear();
-            return;
-        }
-        if state.history.is_open() && state.last_right_panel_left.is_none_or(|rp| mx < rp) {
             event.lines.clear();
             return;
         }
@@ -943,97 +1007,72 @@ impl Hooks for Emi {
         event.lines.push((mod_api::Text::literal(format_mod_name(namespace)).with_style(style), u32::MAX));
     }
 
-    fn screen_render_foreground(&self, host: &dyn ClientHost, event: &mut ScreenRenderForegroundEvent<'_>) {
+    fn screen_render_pre(&self, host: &dyn ClientHost, event: &mut ScreenRenderPreEvent<'_>) -> Flow {
         if !is_supported_screen(event.screen.id) {
-            return;
+            return Flow::Continue;
         }
-        let Ok(mut state) = self.state.try_lock() else { return };
-        let screen_size = event.draw.size();
-        state.last_screen_size = screen_size;
+        let Ok(mut state) = self.state.try_lock() else {
+            return Flow::Continue;
+        };
+        state.last_screen_size = event.draw.size();
         state.last_mouse = event.screen.mouse;
         state.last_container_rect = event.screen.rect;
         state.last_screen_id = event.screen.id.to_owned();
         state.last_exclusions = host.screen_exclusion();
 
-        if let Some(cs) = state.config_screen.clone() {
-            let layout = compute_config_screen_layout(&state.config, &cs, screen_size[0], screen_size[1]);
-            config_ui::draw_config_screen(host, event.draw, &state.config, &cs, &layout, event.screen.mouse);
+        // When EMI's own full-screen view (RecipeScreen, BoMScreen, or ConfigScreen) is open,
+        // cancel the underlying inventory/container draw so ZERO inventory bleeds behind it!
+        // `screen_render_post` still runs and draws EMI cleanly over the blurred live world.
+        if state.is_emi_screen_open() { Flow::Cancel } else { Flow::Continue }
+    }
+
+    fn screen_render_foreground(&self, host: &dyn ClientHost, event: &mut ScreenRenderForegroundEvent<'_>) {
+        if !is_supported_screen(event.screen.id) {
+            return;
+        }
+        let Ok(mut state) = self.state.try_lock() else { return };
+        if state.is_emi_screen_open() {
+            return;
+        }
+        state.last_screen_size = event.draw.size();
+        state.last_mouse = event.screen.mouse;
+        state.last_container_rect = event.screen.rect;
+        state.last_screen_id = event.screen.id.to_owned();
+        state.last_exclusions = host.screen_exclusion();
+
+        if !state.config.enabled {
             return;
         }
 
         // Inventory search highlight & Craft-from-Tree container overlays
-        if state.config.enabled && !state.history.is_open() {
-            ui::draw_inventory_overlays(
-                host,
-                event.draw,
-                &state.ids,
-                state.search_highlight && !state.query.trim().is_empty(),
-                &state.matched_keys,
-                &state.crafting_mode_needs,
-                event.screen.id,
-            );
-        }
+        ui::draw_inventory_overlays(
+            host,
+            event.draw,
+            &state.ids,
+            state.search_highlight && !state.query.trim().is_empty(),
+            &state.matched_keys,
+            &state.crafting_mode_needs,
+            event.screen.id,
+        );
 
         let sb_layout = state.current_sidebar_layout();
         state.last_own_exclusions = sb_layout.exclusion_areas();
         state.last_left_panel_right = sb_layout.panel(SidebarSide::Left).map(|p| p.panel[0] + p.panel[2]);
         state.last_right_panel_left = sb_layout.right_panel_left;
 
-        // Draw centered Recipe Screen / BoM first (so EMI sidebars stay bright and interactive on top).
-        if state.history.is_open() {
-            if let Some(screen_state) = state.history.current().cloned() {
-                let bom_report = state.current_bom(host);
-                let open_station = State::open_station(host);
-                let opts = RecipeScreenOpts::from_config(
-                    &state.config,
-                    state.bom_crafting_mode,
-                    state.bom_pan,
-                    state.bom_zoom,
-                )
-                .with_left_panel_right(state.last_left_panel_right);
-                let layout = compute_layout_full(
-                    &screen_state,
-                    screen_size[0],
-                    screen_size[1],
-                    state.last_right_panel_left,
-                    bom_report.as_ref(),
-                    open_station,
-                    &state.defaults,
-                    opts,
-                );
-                let inventory = recipes::inventory_snapshot(host, &state.ids);
-                let cycle = state.cycle_tick();
-                ui::draw_recipe_screen(
-                    host,
-                    event.draw,
-                    &state.config,
-                    &screen_state,
-                    &layout,
-                    &state.id_to_key,
-                    &state.stack_cache,
-                    &inventory,
-                    state.last_right_panel_left,
-                    event.screen.mouse,
-                    cycle,
-                );
-            }
-        }
-
-        if state.config.enabled {
-            let ext = state.filtered_exclusions();
-            let data = state.sidebar_data();
-            ui::draw_sidebar_manager(
-                host,
-                event.draw,
-                &state.config,
-                &sb_layout,
-                &data,
-                &state.id_to_key,
-                &state.stack_cache,
-                &ext,
-                event.screen.mouse,
-            );
-        }
+        let ext = state.filtered_exclusions();
+        let data = state.sidebar_data();
+        ui::draw_sidebar_manager(
+            host,
+            event.draw,
+            &state.config,
+            &sb_layout,
+            &data,
+            &state.id_to_key,
+            &state.stack_cache,
+            &ext,
+            event.screen.mouse,
+        );
     }
 
     fn screen_render_post(&self, host: &dyn ClientHost, event: &mut ScreenRenderPostEvent<'_>) {
@@ -1041,19 +1080,101 @@ impl Hooks for Emi {
             return;
         }
         let Ok(state) = self.state.try_lock() else { return };
+        let screen_size = event.draw.size();
 
+        // 1. Full-screen EMI Config Screen / Presets Screen
         if let Some(cs) = &state.config_screen {
-            let layout =
-                compute_config_screen_layout(&state.config, cs, state.last_screen_size[0], state.last_screen_size[1]);
+            let layout = compute_config_screen_layout(&state.config, cs, screen_size[0], screen_size[1]);
+            config_ui::draw_config_screen(
+                host,
+                event.draw,
+                &state.config,
+                cs,
+                &layout,
+                event.screen.mouse,
+                state.tick_counter,
+            );
             config_ui::draw_config_tooltip(host, event.draw, &layout, event.screen.mouse);
             return;
         }
 
+        // 2. Full-screen BoM Recipe Tree or centered Recipe Screen (+ flanking sidebars)
+        if state.history.is_open() {
+            if let (Some(screen_state), Some((layout, sb_layout))) =
+                (state.history.current(), state.current_recipe_and_sidebars(host))
+            {
+                let bom_report = state.current_bom(host);
+                let inventory = recipes::inventory_snapshot(host, &state.ids);
+                let cycle = state.cycle_tick();
+                ui::draw_recipe_screen(
+                    host,
+                    event.draw,
+                    &state.config,
+                    screen_state,
+                    &layout,
+                    &state.id_to_key,
+                    &state.stack_cache,
+                    &inventory,
+                    event.screen.mouse,
+                    cycle,
+                    state.tick_counter,
+                    state.active_tree_recipe_id(),
+                );
+
+                // Sidebars flank the Recipe Screen (not shown on full-screen BoMScreen).
+                let mut sidebar_tooltip_shown = false;
+                if !screen_state.is_bom() && state.config.enabled {
+                    let data = state.sidebar_data();
+                    ui::draw_sidebar_manager(
+                        host,
+                        event.draw,
+                        &state.config,
+                        &sb_layout,
+                        &data,
+                        &state.id_to_key,
+                        &state.stack_cache,
+                        &[],
+                        event.screen.mouse,
+                    );
+                    let is_creative = host.local_player().and_then(|p| p.is_creative(host)).unwrap_or(false);
+                    sidebar_tooltip_shown = ui::draw_sidebar_tooltip(
+                        host,
+                        event.draw,
+                        &state.config,
+                        &sb_layout,
+                        &data,
+                        &state.id_to_key,
+                        is_creative,
+                        event.screen.mouse,
+                    );
+                }
+
+                if !sidebar_tooltip_shown {
+                    ui::draw_recipe_tooltip(
+                        host,
+                        event.draw,
+                        &state.config,
+                        &state.index,
+                        &state.defaults,
+                        screen_state,
+                        &layout,
+                        &state.id_to_key,
+                        &inventory,
+                        bom_report.as_ref(),
+                        event.screen.mouse,
+                        cycle,
+                    );
+                }
+            }
+            return;
+        }
+
+        // 3. Normal Inventory / Creative screen sidebar tooltips
         if state.config.enabled {
             let sb_layout = state.current_sidebar_layout();
             let data = state.sidebar_data();
             let is_creative = host.local_player().and_then(|p| p.is_creative(host)).unwrap_or(false);
-            if ui::draw_sidebar_tooltip(
+            ui::draw_sidebar_tooltip(
                 host,
                 event.draw,
                 &state.config,
@@ -1062,44 +1183,8 @@ impl Hooks for Emi {
                 &state.id_to_key,
                 is_creative,
                 event.screen.mouse,
-            ) {
-                return;
-            }
+            );
         }
-
-        if !state.history.is_open() {
-            return;
-        }
-        let Some(screen_state) = state.history.current() else { return };
-        let bom_report = state.current_bom(host);
-        let open_station = State::open_station(host);
-        let opts = RecipeScreenOpts::from_config(&state.config, state.bom_crafting_mode, state.bom_pan, state.bom_zoom)
-            .with_left_panel_right(state.last_left_panel_right);
-        let layout = compute_layout_full(
-            screen_state,
-            state.last_screen_size[0],
-            state.last_screen_size[1],
-            state.last_right_panel_left,
-            bom_report.as_ref(),
-            open_station,
-            &state.defaults,
-            opts,
-        );
-        let inventory = recipes::inventory_snapshot(host, &state.ids);
-        ui::draw_recipe_tooltip(
-            host,
-            event.draw,
-            &state.config,
-            &state.index,
-            &state.defaults,
-            screen_state,
-            &layout,
-            &state.id_to_key,
-            &inventory,
-            bom_report.as_ref(),
-            event.screen.mouse,
-            state.cycle_tick(),
-        );
     }
 
     fn screen_mouse_button_pressed_pre(
@@ -1145,6 +1230,28 @@ impl Hooks for Emi {
                         cs_mut.active_tab = t;
                         cs_mut.scroll = 0.0;
                     }
+                }
+                ConfigHit::Jump(id) => {
+                    let target_scroll = jump_scroll_offset(&state.config, &cs, id).clamp(0.0, layout.max_scroll);
+                    if let Some(cs_mut) = state.config_screen.as_mut() {
+                        cs_mut.scroll = target_scroll;
+                    }
+                }
+                ConfigHit::GroupToggle(id) => {
+                    if let Some(cs_mut) = state.config_screen.as_mut() {
+                        cs_mut.toggle_group(id);
+                    }
+                }
+                ConfigHit::Presets => {
+                    if let Some(cs_mut) = state.config_screen.as_mut() {
+                        cs_mut.presets_open = true;
+                        cs_mut.search_focused = false;
+                        cs_mut.listening_bind = None;
+                        cs_mut.presets_scroll = 0.0;
+                    }
+                }
+                ConfigHit::GlobalToggle => {
+                    state.pending.push(PendingAction::SaveConfig);
                 }
                 ConfigHit::Primary(field) => {
                     let is_bind = matches!(
@@ -1231,27 +1338,33 @@ impl Hooks for Emi {
                     state.pending.push(PendingAction::ReloadIndex);
                 }
                 ConfigHit::Done => {
-                    state.config_screen = None;
-                    state.pending.push(PendingAction::SaveConfig);
-                }
-                ConfigHit::Outside => {
-                    if !rect_contains(layout.panel, mx, my) {
+                    if cs.presets_open {
+                        if let Some(cs_mut) = state.config_screen.as_mut() {
+                            cs_mut.presets_open = false;
+                        }
+                    } else {
                         state.config_screen = None;
                         state.pending.push(PendingAction::SaveConfig);
                     }
                 }
-                ConfigHit::Row(_) => {}
+                ConfigHit::Outside | ConfigHit::Row(_) => {}
             }
             return Flow::Cancel;
         }
 
-        // 1. Unified SidebarManager clicks
-        if state.config.enabled {
-            let sb_layout = state.current_sidebar_layout();
+        // 1. Unified SidebarManager clicks (active on Inventory/Creative & RecipeScreen, NOT on full-screen BoMScreen)
+        if state.config.enabled && !state.is_bom_open() {
+            let sb_layout = if state.is_recipe_screen_open() {
+                state
+                    .current_recipe_and_sidebars(host)
+                    .map(|(_, sb)| sb)
+                    .unwrap_or_else(|| state.current_sidebar_layout())
+            } else {
+                state.current_sidebar_layout()
+            };
             match hit_test_sidebar_manager(&sb_layout, mx, my) {
                 SidebarHit::ConfigButton => {
-                    state.config_screen = Some(ConfigScreenState::open(&state.config));
-                    state.search_focused = false;
+                    state.open_config_screen();
                     return Flow::Cancel;
                 }
                 SidebarHit::TreeButton => {
@@ -1634,9 +1747,12 @@ impl Hooks for Emi {
                 }
                 Flow::Cancel
             }
+            HitTarget::BomHelp => Flow::Cancel,
             HitTarget::DecorationTooltip(_) => Flow::Cancel,
             HitTarget::Outside => {
-                state.history.close();
+                if !state.is_bom_open() {
+                    state.history.close();
+                }
                 Flow::Cancel
             }
         }
@@ -1716,14 +1832,25 @@ impl Hooks for Emi {
             let layout =
                 compute_config_screen_layout(&state.config, &cs, state.last_screen_size[0], state.last_screen_size[1]);
             if let Some(cs_mut) = state.config_screen.as_mut() {
-                cs_mut.scroll = (cs_mut.scroll + delta as f32 * 22.0).clamp(0.0, layout.max_scroll);
+                if cs_mut.presets_open {
+                    cs_mut.presets_scroll = (cs_mut.presets_scroll + delta as f32 * 22.0).clamp(0.0, layout.max_scroll);
+                } else {
+                    cs_mut.scroll = (cs_mut.scroll + delta as f32 * 22.0).clamp(0.0, layout.max_scroll);
+                }
             }
             return Flow::Cancel;
         }
 
         // Scroll wheel over any EMI sidebar pages that sidebar (or subpanel)
-        if state.config.enabled {
-            let sb_layout = state.current_sidebar_layout();
+        if state.config.enabled && !state.is_bom_open() {
+            let sb_layout = if state.is_recipe_screen_open() {
+                state
+                    .current_recipe_and_sidebars(host)
+                    .map(|(_, sb)| sb)
+                    .unwrap_or_else(|| state.current_sidebar_layout())
+            } else {
+                state.current_sidebar_layout()
+            };
             for panel in &sb_layout.panels {
                 if rect_contains(panel.panel, mx, my) {
                     if delta != 0 {
@@ -1867,9 +1994,16 @@ impl Hooks for Emi {
                     _ => return Flow::Cancel,
                 }
             }
-            if event.key == "key.keyboard.escape" {
-                state.config_screen = None;
-                state.pending.push(PendingAction::SaveConfig);
+            if event.key == "key.keyboard.escape" || event.key == "key.keyboard.e" {
+                let in_presets = state.config_screen.as_ref().is_some_and(|c| c.presets_open);
+                if in_presets {
+                    if let Some(cs) = state.config_screen.as_mut() {
+                        cs.presets_open = false;
+                    }
+                } else {
+                    state.config_screen = None;
+                    state.pending.push(PendingAction::SaveConfig);
+                }
                 return Flow::Cancel;
             }
             return Flow::Cancel;
@@ -1948,8 +2082,8 @@ impl Hooks for Emi {
             }
         }
 
-        // BoM shortcuts: Ctrl+R random recipe tree, Ctrl+C clear active tree
-        if matches!(state.history.current(), Some(RecipeScreenState::Bom { .. })) && ctrl {
+        // BoM shortcuts: Ctrl+R random recipe tree (works on both Bom and BomEmpty!), Ctrl+C clear active tree
+        if state.is_bom_open() && ctrl {
             if event.key == "key.keyboard.r" {
                 let all_trees = state.index.tree_recipes_all();
                 if !all_trees.is_empty() {
@@ -1964,7 +2098,7 @@ impl Hooks for Emi {
                 state.bom_crafting_mode = false;
                 state.synthetic_favorites.clear();
                 state.crafting_mode_needs.clear();
-                state.history.close();
+                state.history.open(RecipeScreenState::bom_empty());
                 return Flow::Cancel;
             }
         }
@@ -1982,8 +2116,18 @@ impl Hooks for Emi {
         let is_hide_id = state.config.edit_mode && state.config.binds.hide_stack_by_id.matches(event.key, mods);
 
         // 1. Keybinds while hovering any EMI sidebar slot
-        if state.config.enabled && (is_recipes || is_uses || is_fav || is_stack_tree || is_hide || is_hide_id) {
-            let sb_layout = state.current_sidebar_layout();
+        if state.config.enabled
+            && !state.is_bom_open()
+            && (is_recipes || is_uses || is_fav || is_stack_tree || is_hide || is_hide_id)
+        {
+            let sb_layout = if state.is_recipe_screen_open() {
+                state
+                    .current_recipe_and_sidebars(host)
+                    .map(|(_, sb)| sb)
+                    .unwrap_or_else(|| state.current_sidebar_layout())
+            } else {
+                state.current_sidebar_layout()
+            };
             if let SidebarHit::Slot { kind, index, .. } = hit_test_sidebar_manager(&sb_layout, mx, my) {
                 if let Some(entry) = state.sidebar_data().entry_at(kind, index) {
                     if is_hide || is_hide_id {

@@ -241,5 +241,10 @@
   "emi.config.preset.low_distraction": "Минимум лишнего",
   "emi.config.preset.empty_search_craftable": "Крафты при пустом поиске",
   "emi.config.preset.author_binds": "Расширенные клавиши",
-  "emi.config.preset.defaults": "Вернуть по умолчанию"
+  "emi.config.preset.defaults": "Вернуть по умолчанию",
+  "emi.bom.total_cost": "Всего нужно",
+  "emi.bom.welcome": "Дерево рецептов EMI",
+  "emi.bom.no_tree": "Дерево рецептов пока не выбрано. Нажмите кнопку дерева на любом рецепте.",
+  "emi.bom.random_hint": "Или нажмите Ctrl+R, чтобы открыть случайное дерево рецептов.",
+  "emi.config.reset": "Сбросить"
 }
