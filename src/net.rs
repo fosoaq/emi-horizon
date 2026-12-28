@@ -1,8 +1,9 @@
 //! Optional client-server EMI networking channels (`emi:ping`, `emi:create_item`, `emi:command`,
 //! `emi:chess`) registered via Horizon's `PayloadRegistrar::optional()`.
 //!
-//! Works seamlessly both when installed client-only against vanilla/third-party servers (optional
-//! channels are skipped cleanly) and when installed on a Horizon server (`side = "both"`).
+//! Works both when installed client-only (`side = "client"`) against vanilla/third-party Horizon
+//! servers (optional channels are skipped cleanly and EMI never blocks joining) and on integrated
+//! or EMI-enabled servers.
 
 use std::sync::{Arc, Mutex};
 

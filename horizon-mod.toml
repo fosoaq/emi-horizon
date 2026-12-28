@@ -1,6 +1,6 @@
 id = "emi"
 name = "EMI"
-version = "0.8.1"
+version = "0.8.2"
 description = "EMI for Horizon: an item and recipe viewer."
 authors = ["fosoaq"]
 license = "MIT"
@@ -8,7 +8,7 @@ credits = "A port of EMI by Emi (emilyploszaj/emi, MIT), including its MIT-licen
 homepage = "https://github.com/fosoaq/emi-horizon"
 issues = "https://github.com/fosoaq/emi-horizon/issues"
 api = "0.2"
-side = "both"
+side = "client"
 capabilities = ["registries"]
 
 # The game build this mod is compiled against. EMI uses only the public mod API (no [[native.mixin]] rows),
