@@ -1,118 +1,127 @@
 # EMI for Horizon
 
-A full port of [EMI](https://github.com/emilyploszaj/emi), the item and recipe viewer, to
-[Horizon](https://playhorizon.dev), the Rust rewrite of Minecraft: Java Edition. It uses only the
-public mod API (no mixins), so one source tree compiles against stock Horizon (native and
-`wasm32-wasip2`) as well as Mors.
+An item index, recipe viewer, and Recipe Tree (Bill of Materials) mod for
+[Horizon](https://playhorizon.dev), the Rust client for Minecraft: Java Edition.
 
-## What it does
+- **Port of**: [EMI](https://github.com/emilyploszaj/emi) by Emi (MIT).
+- **Target**: Horizon `26.3`, mod API `0.2` (client-side, no mixins). The manifest pins
+  `horizon = "3e35a524c792e74a17615411471887dadf8fbebb"`; CI also checks compilation against the
+  public stock Horizon Mod SDK for native and `wasm32-wasip2`.
 
-- **Unified 4-side Sidebar Manager** (`Left`, `Right`, `Top`, `Bottom`) across survival inventory,
-  containers, workstations, and the **Creative inventory**:
-  - Supports all EMI sidebar types: **Index**, **Craftables** (live inventory-aware craftable list),
-    **Favorites**, **Lookup History**, **Craft History**, **Empty**, and **Chess** (playable 8x8
-    minigame).
-  - Supports **stacked subpanels** with a dashed divider (for example Craftables docked below
-    Favorites), **3 themes** (`Transparent`, `Vanilla`, `Modern`), configurable columns/rows/margins,
-    header page cycling, scroll-wheel paging, automatic screen exclusion avoidance (such as the
-    vanilla Recipe Book), and drag-and-drop reordering in Favorites.
-  - **Exact Creative-tab item order** (default), plus `Registry`, `ID`, and `Name` sorting, and
-    `Creative` or `Registry` index sources, including every brewed potion variant and component-rich
-    creative stack.
-- **Full EMI Search Syntax**:
-  - Plain text (name or ID), `@mod`, `#tag` (covering **every** item tag), `$tooltip`, `/regex/`,
-    `"quoted phrases"`, `-negation`, `a | b` OR, `a & b` AND, and `*` favorites.
-  - 36-entry search history (`Up` / `Down`), right-click to clear, and **double-click inventory
-    search highlight** (yellow border dimming non-matching slots in your inventory and open
-    containers).
-- **In-Game EMI Configuration Screen** (`EMI` button at bottom-left of any inventory/container screen):
-  - Full-screen Minecraft menu layout with animated 3-color rotating EMI title, left-edge section
-    jump icons (`config.png`), collapsible groups and subgroups with tree lines, vanilla toggle
-    (`true`/`false`), enum, numeric stepper, and keybind buttons, live search, `Reset`, and
-    a dedicated **Presets** screen (`Productive`, `Recipe Book+`, `Low distraction`, `Empty search
-    craftables`, `Extended binds`, `Restore defaults`).
-  - Persisted to `emi-client.toml` via Horizon's config system, with legacy Options > Mods > EMI
-    settings kept in sync.
-  - **15 rebindable keybinds** (with `Ctrl`/`Shift`/`Alt` modifier capture), including `Ctrl+O`
-    (toggle EMI visibility), `Ctrl+F` (focus search), `R` (Recipes), `U` (Uses), `A` (Favorite),
-    `Backspace` (History Back), `Ctrl+D` (Default recipe), `Ctrl+C` (Copy ID), and Edit Mode hiding.
-- **Centered Recipe Screen** (left-click / `R` for Recipes, right-click / `U` for Uses, over any
-  slot in inventories, containers, creative tabs, or sidebars):
-  - Opens as a clean standalone vertically centered screen over the blurred live world (without the
-    inventory drawn behind it), rendered with EMI's nine-patch panels, overlapping category tabs,
-    slot/arrow/flame widgets, and `buttons.png` controls, flanked by EMI sidebars.
-  - Full `VanillaPlugin` category ordering: **Crafting**, **Smelting**, **Blasting**, **Smoking**,
-    **Campfire Cooking**, **Stonecutting**, **Smithing**, **Anvil Repairing** (material repair,
-    tool combining, and enchanting via live enchantment registry), **Grinding** (repair and
-    disenchanting with XP ranges), **Brewing**, **World Interaction** (fluid buckets, cobble/stone/
-    obsidian/basalt generators, water bottles, mud, concrete hardening, axe stripping, copper
-    waxing/unwaxing/scraping, pumpkin shearing, tall flower bonemealing, tilling, pathing),
-    **Composting**, **Fuel**, **Block Drops**, **Mob Drops**, **Chest Loot**, **Information**,
-    and **modded recipe types** (with automatic `datapack_sync` and item + fluid JSON parsing).
-  - Special crafting examples: dyeing, banner copying, shield patterns, book copying, tipped arrows,
-    fireworks, map zooming & cloning, suspicious stew, decorated pots, armor trims.
-  - Configurable workstation placement (`Bottom`, `Left`, `Right`, `None`), **Default Recipe (`★`)**
-    pinning (`defaults.txt`), **Cost per batch** tooltips on recipe outputs, configurable fluid units
-    (`mB`, `L`, `Droplets`), and optional recipe IDs in Dev mode.
-  - **`+` Fill button** on Crafting, Furnace, Blast Furnace, Smoker, Stonecutter (including recipe
-    button selection), Smithing Table, and Brewing Stand (`Shift+click` for max; hovering highlights
-    missing ingredients in red).
-- **Full-Screen Interactive Recipe Tree (Bill of Materials)** (`Tree` button on recipes or bottom-left corner):
-  - Node-by-node crafting graph with **drag-to-pan** and **scroll-to-zoom**, orthogonal connectors,
-    and leftover-aware raw/missing/leftover totals.
-  - Left-click any node to open the **Recipe Resolution Picker** (tag substitutions and alternative
-    recipes), `Shift+Left-click` to **auto-resolve** from items in your inventory, right-click to
-    fold/unfold, `Shift+Right-click` to mark as Raw/Base.
-  - Batch multiplier (`-`/`+`, scroll, `Shift +/-16`, `Ctrl x2 / /2`, click `xN` for ideal
-    zero-leftover batch), `Ctrl+R` random recipe tree, `Ctrl+C` clear tree.
-  - **Craft-from-Tree mode**: pins live step-by-step crafting progress (color-coded Ready / Partial /
-    Uncraftable / Raw Missing) into the Favorites sidebar and highlights needed materials inside open
-    containers and chests.
-- **Component-aware Creative Cheat Mode**: uses Horizon's `give_stack` in Creative mode (preserving
-  full item components without chat commands) or `/give` when operator.
-- **12 languages**: English (`en_us`), Russian (`ru_ru`), German (`de_de`), French (`fr_fr`),
-  Spanish (`es_es`), Brazilian Portuguese (`pt_br`), Simplified Chinese (`zh_cn`), Japanese (`ja_jp`),
-  Korean (`ko_kr`), Ukrainian (`uk_ua`), Polish (`pl_pl`), and Italian (`it_it`).
+## Parity status
 
-## Testing
+| Area | Status | How it was verified |
+|---|---|---|
+| **Functional** (mechanics, settings, commands) | **Partial** | 34 unit tests in `emi-core` (search, recipe categories, BoM math/resolutions, transfer planning, sidebars, config TOML, chess rules, 12-language key parity); CI native + `wasm32-wasip2` checks; manual in-game checks in Survival and Creative. |
+| **Visual** (GUI, rendering, textures, animations) | **Partial** | In-game screenshots of Survival/Creative inventories, `Transparent` / `Modern` / `Vanilla` themes, Config, Presets, Recipe Screen, and Recipe Tree, checked against upstream EMI source and textures (not pixel-diffed against a running Java Minecraft instance). |
 
-The game-independent core (`src/core/`, `emi-core`) includes a 34-test parity suite verified against
-upstream EMI (`emilyploszaj/emi`, branch `1.21`), including 100% key parity across all 12
-translation files:
+### Functional parity details
 
-```sh
-cargo test --manifest-path src/core/Cargo.toml
-```
+- **Missing**:
+  - `/emi` chat commands (`view recipe`, `view tree`, `tree goal`, `tree resolution`).
+  - Client-server EMI packets (multiplayer recipe fill packets, create-item packets, multiplayer
+    Chess).
+  - Datapack/plugin hooks (`emi/aliases`, `emi/index/stacks`, `emi/recipe/defaults`,
+    `emi/tag/exclusions`, `emi/category/properties`, custom `Info` recipe loading, JEI compat,
+    modded ghost-slot drag-and-drop).
+  - Some upstream settings and binds (about 15 of ~95 upstream config options, including recipe
+    book button action, status effect position, recipe screenshots, button anchor/offset,
+    inventory highlight style, craft-to-cursor/inventory binds, and delete-cursor-stack).
+  - Runtime handlers for three stored config entries (`default_stack` bind, `copy_id` bind, and
+    `miscraft_prevention` toggle — saved in `emi-client.toml` and shown in the UI, but not yet
+    wired).
+  - Loot tables (`Block Drops`, `Mob Drops`, `Chest Loot`) are collected from `loot_table_load`,
+    so they only appear when loot tables load locally.
+- **Differs**:
+  - Settings are saved to `emi-client.toml` instead of `emi.css`, with `cheat`, `mod_name`, and
+    `order` synced to Horizon's `Options > Mods > EMI`.
+  - `Cheat mode` defaults to `Creative` (uses `give_stack` in Creative mode, `/give` otherwise).
+  - Enum settings cycle inline on click rather than opening `ConfigEnumScreen`; the footer globe
+    button saves the profile config instead of toggling a separate global config file.
+  - Recipe, Recipe Tree, and Config screens hide the container behind them via `screen_render_pre`
+    instead of replacing the screen, keeping the open workstation container alive.
+- **Added beyond original**:
+  - Built-in single-player AI opponent for the Chess sidebar.
+  - `Item list order` setting (`Creative`, `ID`, `Name`, `Registry`).
+  - Automatic forwarding of server recipe types via `datapack_sync` so generic modded recipes show
+    up without a dedicated plugin.
+  - 12 bundled translations (`en_us`, `ru_ru`, `de_de`, `fr_fr`, `es_es`, `pt_br`, `zh_cn`,
+    `ja_jp`, `ko_kr`, `uk_ua`, `pl_pl`, `it_it`).
+- **Not verified in-game**:
+  - Workstation `+` transfer on Furnace, Stonecutter, Smithing Table, and Brewing Stand (covered by
+    `emi-core` planner unit tests only).
+  - `/give` fallback on a remote server.
+  - Runtime execution of the `wasm32-wasip2` build (compile-checked in CI only).
 
-CI additionally fetches the public stock Horizon Mod SDK (`api-source.tar.xz` from
-`horizon-rust/horizon`) and verifies both native (`cargo check`) and WASM
-(`cargo check --target wasm32-wasip2`) compilation on every push and pull request.
+### Visual parity details
 
-See [ROADMAP.md](ROADMAP.md) for the complete parity checklist.
+- **Matches**:
+  - Uses upstream MIT EMI texture sheets (`background.png`, `buttons.png`, `config.png`,
+    `dash.png`, `grid.png`, `pieces.png`, `widgets.png`) with matching nine-patch and sprite
+    coordinates.
+  - Bottom-left `EMI` (rainbow hover) and `Tree` buttons, sidebar headers and 2px scrollbar,
+    vanilla search box with yellow double-click highlight, and `Transparent` / `Modern` / `Vanilla`
+    sidebar themes with dashed subpanels.
+  - Centered Recipe Screen over the blurred world (no inventory behind it), overlapping category
+    tabs, recessed workstation strip, flanking sidebars, and animated cooking arrow and flame.
+  - Full-screen blurred dark Recipe Tree (`BoMScreen`), plus full-screen Config and Presets
+    screens with rotating 3-color title, left-edge jump icons, collapsible groups with branch
+    lines, and green `true` / red `false` buttons.
+- **Missing or differs**:
+  - `EmiNameWidget` switches backronyms every 100 ticks without the per-letter morph animation.
+  - No `MicroTextRenderer`, no `DisabledToast` on `Ctrl+O`, no animated brewing bubbles/blaze bar
+    (uses the standard arrow sprite), and no `ConfigEnumScreen` sub-screen.
+  - Fluid slots draw colored bars with amounts rather than animated fluid textures.
+  - Recipe Tree zoom scales node spacing instead of applying a matrix scale transform, and
+    auto-fits vertically on short screens so `Total Cost` stays visible.
+- **Not visually verified**:
+  - Live side-by-side comparison against Java Minecraft running EMI.
+  - In-game screenshots for Brewing, Anvil, Grinding, Smithing, World Interaction, Loot, and Chess
+    screens.
 
-## Building
+## Installation
 
-EMI is packaged as a `.hmod` built by the launcher against your Horizon build:
+1. Download `emi-X.Y.Z.hmod` from [GitHub Releases](https://github.com/fosoaq/emi-horizon/releases)
+   (or install from your launcher's Discover list).
+2. Place the `.hmod` in your Horizon launcher's mods folder and run **Build**.
 
-1. Pack the folder with `python3 tools/pack_hmod.py . dist`.
-2. Put the `.hmod` into your launcher's mods folder and **Build**.
-3. `[native] horizon` in `horizon-mod.toml` names the Horizon build it is pinned to. Because EMI
-   uses only the public mod API (zero mixins), it compiles cleanly on both stock Horizon and Mors by
-   pointing `[native] horizon` at your target build.
-
-## Releasing
-
-Raise `version` in `horizon-mod.toml`, `Cargo.toml` and `src/core/Cargo.toml` (CI checks they
-agree), commit, then tag and push:
+To pack from source:
 
 ```sh
-git tag -a vX.Y.Z -m "What changed, in a line or two"
-git push origin vX.Y.Z
+python3 tools/pack_hmod.py . dist
 ```
 
-The **Release** workflow runs the test suite, packs the `.hmod` (`tools/pack_hmod.py`), and attaches
-it to a GitHub release using the annotated tag's message as release notes.
+Point `[native] horizon` in `horizon-mod.toml` at your target Horizon build if needed.
 
-## Licence
+## What is implemented
 
-MIT, like the original EMI. See `LICENSE`.
+- **Sidebars**: 4 sides (`Left`, `Right`, `Top`, `Bottom`), 7 page types (`Index`, `Craftables`,
+  `Favorites`, `Lookup History`, `Craft History`, `Empty`, `Chess`), stacked subpanels, 3 themes,
+  scroll paging, exclusion-area avoidance, Favorites drag-reordering, and Creative-tab ordering.
+- **Search**: plain text, `@mod`, `#tag`, `$tooltip`, `/regex/`, `"quotes"`, `-negation`, `|`,
+  `&`, `*` (favorites), 36-entry history, right-click clear, and double-click inventory highlight.
+- **Recipes**: Crafting (including dyeing, banner/book/map copy, shield, fireworks, tipped arrow,
+  suspicious stew, decorated pot, and armor trim examples), Smelting, Blasting, Smoking, Campfire
+  Cooking, Stonecutting, Smithing, Anvil Repairing & Enchanting, Grinding, Brewing, World
+  Interaction, Composting, Fuel, Block/Mob/Chest Loot, Tags, and generic modded recipes, plus
+  workstations, default recipes (`defaults.txt`), cost-per-batch tooltips, fluid units, and `+`
+  recipe fill.
+- **Recipe Tree (BoM)**: pan/zoom graph, Resolution Picker, `Shift+Click` auto-resolve, fold/raw
+  toggles, batch multiplier (`xN` ideal batch), `Ctrl+R` random tree, `Ctrl+C` clear, and
+  Craft-from-Tree mode (synthetic Favorites steps and chest highlighting).
+- **Settings**: Config and Presets screens (`Productive`, `Recipe Book+`, `Low distraction`,
+  `Empty search craftables`, `Extended binds`, `Restore defaults`), 13 active rebindable keybinds
+  (plus 2 stored), Edit Mode hiding (`hidden.txt`), and `Ctrl+O` toggle.
+
+## Testing and releasing
+
+Run the core test suite with `cargo test --manifest-path src/core/Cargo.toml`.
+
+To release, raise `version` in `horizon-mod.toml`, `Cargo.toml`, and `src/core/Cargo.toml`,
+commit, and push an annotated tag `vX.Y.Z` (the Release workflow tests, packs the `.hmod`, and
+publishes it with the tag message as release notes).
+
+## Credits and license
+
+Ported from [EMI](https://github.com/emilyploszaj/emi) by Emi, including its MIT-licensed GUI
+textures and icon lettering. Licensed under the [MIT License](LICENSE).
