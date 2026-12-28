@@ -1,6 +1,6 @@
 id = "emi"
 name = "EMI"
-version = "0.6.0"
+version = "0.7.0"
 description = "EMI for Horizon: an item and recipe viewer."
 authors = ["fosoaq"]
 license = "MIT"

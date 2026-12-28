@@ -558,8 +558,164 @@ impl VerticalAlign {
     pub fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "top" => Some(Self::Top),
-            "center" => Some(Self::Center),
+            "center" | "middle" => Some(Self::Center),
             "bottom" => Some(Self::Bottom),
+            _ => None,
+        }
+    }
+}
+
+/// What clicking the vanilla recipe book button does (`ui.recipe-book-action`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecipeBookAction {
+    Default,
+    ToggleCraftables,
+    ToggleVisibility,
+}
+
+impl RecipeBookAction {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Default => Self::ToggleCraftables,
+            Self::ToggleCraftables => Self::ToggleVisibility,
+            Self::ToggleVisibility => Self::Default,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::ToggleCraftables => "toggle_craftables",
+            Self::ToggleVisibility => "toggle_visibility",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+            "default" => Some(Self::Default),
+            "toggle_craftables" => Some(Self::ToggleCraftables),
+            "toggle_visibility" => Some(Self::ToggleVisibility),
+            _ => None,
+        }
+    }
+}
+
+/// Where status effect icons are positioned relative to container screens (`ui.effect-location`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EffectLocation {
+    Right,
+    LeftCompressed,
+    Left,
+    Top,
+}
+
+impl EffectLocation {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Right => Self::LeftCompressed,
+            Self::LeftCompressed => Self::Left,
+            Self::Left => Self::Top,
+            Self::Top => Self::Right,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Right => "right",
+            Self::LeftCompressed => "left_compressed",
+            Self::Left => "left",
+            Self::Top => "top",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+            "right" => Some(Self::Right),
+            "left_compressed" => Some(Self::LeftCompressed),
+            "left" => Some(Self::Left),
+            "top" => Some(Self::Top),
+            _ => None,
+        }
+    }
+}
+
+/// Where the EMI Config and Recipe Tree buttons anchor (`ui.emi-buttons-anchor`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EmiButtonAnchor {
+    BottomLeft,
+    BottomRight,
+    TopLeft,
+    TopRight,
+    SearchLeft,
+    SearchRight,
+}
+
+impl EmiButtonAnchor {
+    pub fn next(self) -> Self {
+        match self {
+            Self::BottomLeft => Self::BottomRight,
+            Self::BottomRight => Self::TopLeft,
+            Self::TopLeft => Self::TopRight,
+            Self::TopRight => Self::SearchLeft,
+            Self::SearchLeft => Self::SearchRight,
+            Self::SearchRight => Self::BottomLeft,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::BottomLeft => "bottom_left",
+            Self::BottomRight => "bottom_right",
+            Self::TopLeft => "top_left",
+            Self::TopRight => "top_right",
+            Self::SearchLeft => "search_left",
+            Self::SearchRight => "search_right",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+            "bottom_left" => Some(Self::BottomLeft),
+            "bottom_right" => Some(Self::BottomRight),
+            "top_left" => Some(Self::TopLeft),
+            "top_right" => Some(Self::TopRight),
+            "search_left" => Some(Self::SearchLeft),
+            "search_right" => Some(Self::SearchRight),
+            _ => None,
+        }
+    }
+}
+
+/// How matching inventory slots are highlighted during search highlight mode (`ui.inventory-search-highlight`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InventoryHighlightStyle {
+    Dim,
+    Outline,
+    None,
+}
+
+impl InventoryHighlightStyle {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Dim => Self::Outline,
+            Self::Outline => Self::None,
+            Self::None => Self::Dim,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Dim => "dim",
+            Self::Outline => "outline",
+            Self::None => "none",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "dim" => Some(Self::Dim),
+            "outline" => Some(Self::Outline),
+            "none" | "off" => Some(Self::None),
             _ => None,
         }
     }
@@ -799,6 +955,17 @@ pub struct EmiBinds {
     pub view_stack_tree: KeyBind,
     pub back: KeyBind,
     pub forward: KeyBind,
+    pub craft_one: KeyBind,
+    pub craft_all: KeyBind,
+    pub craft_one_to_inventory: KeyBind,
+    pub craft_all_to_inventory: KeyBind,
+    pub craft_one_to_cursor: KeyBind,
+    pub show_craft: KeyBind,
+    pub cheat_one_to_inventory: KeyBind,
+    pub cheat_stack_to_inventory: KeyBind,
+    pub cheat_one_to_cursor: KeyBind,
+    pub cheat_stack_to_cursor: KeyBind,
+    pub delete_cursor_stack: KeyBind,
     pub copy_id: KeyBind,
     pub hide_stack: KeyBind,
     pub hide_stack_by_id: KeyBind,
@@ -819,6 +986,17 @@ impl Default for EmiBinds {
             view_stack_tree: KeyBind::unbound(),
             back: KeyBind::key("key.keyboard.backspace"),
             forward: KeyBind::unbound(),
+            craft_one: KeyBind::unbound(),
+            craft_all: KeyBind::unbound(),
+            craft_one_to_inventory: KeyBind::unbound(),
+            craft_all_to_inventory: KeyBind::unbound(),
+            craft_one_to_cursor: KeyBind::unbound(),
+            show_craft: KeyBind::key("key.keyboard.left.shift"),
+            cheat_one_to_inventory: KeyBind::unbound(),
+            cheat_stack_to_inventory: KeyBind::unbound(),
+            cheat_one_to_cursor: KeyBind::unbound(),
+            cheat_stack_to_cursor: KeyBind::unbound(),
+            delete_cursor_stack: KeyBind::unbound(),
             copy_id: KeyBind::unbound(),
             hide_stack: KeyBind::ctrl("key.keyboard.h"),
             hide_stack_by_id: KeyBind::ctrl_shift("key.keyboard.h"),
@@ -852,16 +1030,22 @@ pub struct EmiConfig {
     pub search_tags_by_default: bool,
 
     // UI
+    pub recipe_book_action: RecipeBookAction,
+    pub effect_location: EffectLocation,
     pub show_hover_overlay: bool,
     pub append_mod_id: bool,
     pub append_item_mod_id: bool,
     pub miscraft_prevention: bool,
     pub fluid_unit: FluidUnit,
+    pub use_batched_renderer: bool,
     pub center_search_bar: bool,
     pub search_sidebar_focus: SidebarType,
     pub empty_search_sidebar_focus: SidebarType,
     pub emi_config_button_visibility: ButtonVisibility,
     pub recipe_tree_button_visibility: ButtonVisibility,
+    pub emi_buttons_anchor: EmiButtonAnchor,
+    pub emi_buttons_offset: [i32; 2],
+    pub inventory_search_highlight: InventoryHighlightStyle,
     pub maximum_recipe_screen_height: u32,
     pub minimum_recipe_screen_width: u32,
     pub vertical_margin: u32,
@@ -870,6 +1054,8 @@ pub struct EmiConfig {
     pub recipe_default_button: bool,
     pub recipe_tree_button: bool,
     pub recipe_fill_button: bool,
+    pub recipe_screenshot_button: bool,
+    pub recipe_screenshot_scale: u32,
 
     // Sidebars
     pub left_sidebar: SidebarConfig,
@@ -883,7 +1069,10 @@ pub struct EmiConfig {
     // Dev
     pub dev_mode: bool,
     pub edit_mode: bool,
+    pub log_untranslated_tags: bool,
+    pub log_non_tag_ingredients: bool,
     pub show_recipe_ids: bool,
+    pub show_recipe_decorators: bool,
     pub highlight_defaulted: bool,
     pub highlight_exclusion_areas: bool,
 }
@@ -901,16 +1090,22 @@ impl Default for EmiConfig {
             search_mod_name_by_default: false,
             search_tags_by_default: false,
 
+            recipe_book_action: RecipeBookAction::Default,
+            effect_location: EffectLocation::Right,
             show_hover_overlay: true,
             append_mod_id: true,
             append_item_mod_id: true,
             miscraft_prevention: true,
             fluid_unit: FluidUnit::Millibuckets,
+            use_batched_renderer: true,
             center_search_bar: true,
             search_sidebar_focus: SidebarType::Index,
             empty_search_sidebar_focus: SidebarType::None,
             emi_config_button_visibility: ButtonVisibility::Shown,
             recipe_tree_button_visibility: ButtonVisibility::Auto,
+            emi_buttons_anchor: EmiButtonAnchor::BottomLeft,
+            emi_buttons_offset: [0, 0],
+            inventory_search_highlight: InventoryHighlightStyle::Dim,
             maximum_recipe_screen_height: 256,
             minimum_recipe_screen_width: 176,
             vertical_margin: 20,
@@ -919,6 +1114,8 @@ impl Default for EmiConfig {
             recipe_default_button: true,
             recipe_tree_button: true,
             recipe_fill_button: true,
+            recipe_screenshot_button: false,
+            recipe_screenshot_scale: 0,
 
             left_sidebar: SidebarConfig::default_for(SidebarSide::Left),
             right_sidebar: SidebarConfig::default_for(SidebarSide::Right),
@@ -929,7 +1126,10 @@ impl Default for EmiConfig {
 
             dev_mode: false,
             edit_mode: false,
+            log_untranslated_tags: false,
+            log_non_tag_ingredients: false,
             show_recipe_ids: false,
+            show_recipe_decorators: true,
             highlight_defaulted: false,
             highlight_exclusion_areas: false,
         }
@@ -1014,6 +1214,7 @@ impl EmiConfig {
                     copy_id: KeyBind::ctrl("key.keyboard.c"),
                     hide_stack: KeyBind::ctrl("key.keyboard.h"),
                     hide_stack_by_id: KeyBind::ctrl_shift("key.keyboard.h"),
+                    ..EmiBinds::default()
                 };
             }
             ConfigPreset::Defaults => {
@@ -1038,16 +1239,25 @@ impl EmiConfig {
         out.push_str(&format!("search_tags_by_default = {}\n", self.search_tags_by_default));
 
         out.push_str("\n[ui]\n");
+        out.push_str(&format!("recipe_book_action = \"{}\"\n", self.recipe_book_action.as_str()));
+        out.push_str(&format!("effect_location = \"{}\"\n", self.effect_location.as_str()));
         out.push_str(&format!("show_hover_overlay = {}\n", self.show_hover_overlay));
         out.push_str(&format!("append_mod_id = {}\n", self.append_mod_id));
         out.push_str(&format!("append_item_mod_id = {}\n", self.append_item_mod_id));
         out.push_str(&format!("miscraft_prevention = {}\n", self.miscraft_prevention));
         out.push_str(&format!("fluid_unit = \"{}\"\n", self.fluid_unit.as_str()));
+        out.push_str(&format!("use_batched_renderer = {}\n", self.use_batched_renderer));
         out.push_str(&format!("center_search_bar = {}\n", self.center_search_bar));
         out.push_str(&format!("search_sidebar_focus = \"{}\"\n", self.search_sidebar_focus.as_str()));
         out.push_str(&format!("empty_search_sidebar_focus = \"{}\"\n", self.empty_search_sidebar_focus.as_str()));
         out.push_str(&format!("emi_config_button_visibility = \"{}\"\n", self.emi_config_button_visibility.as_str()));
         out.push_str(&format!("recipe_tree_button_visibility = \"{}\"\n", self.recipe_tree_button_visibility.as_str()));
+        out.push_str(&format!("emi_buttons_anchor = \"{}\"\n", self.emi_buttons_anchor.as_str()));
+        out.push_str(&format!(
+            "emi_buttons_offset = \"{},{}\"\n",
+            self.emi_buttons_offset[0], self.emi_buttons_offset[1]
+        ));
+        out.push_str(&format!("inventory_search_highlight = \"{}\"\n", self.inventory_search_highlight.as_str()));
         out.push_str(&format!("maximum_recipe_screen_height = {}\n", self.maximum_recipe_screen_height));
         out.push_str(&format!("minimum_recipe_screen_width = {}\n", self.minimum_recipe_screen_width));
         out.push_str(&format!("vertical_margin = {}\n", self.vertical_margin));
@@ -1056,6 +1266,8 @@ impl EmiConfig {
         out.push_str(&format!("recipe_default_button = {}\n", self.recipe_default_button));
         out.push_str(&format!("recipe_tree_button = {}\n", self.recipe_tree_button));
         out.push_str(&format!("recipe_fill_button = {}\n", self.recipe_fill_button));
+        out.push_str(&format!("recipe_screenshot_button = {}\n", self.recipe_screenshot_button));
+        out.push_str(&format!("recipe_screenshot_scale = {}\n", self.recipe_screenshot_scale));
 
         for (name, sb) in [
             ("left", &self.left_sidebar),
@@ -1091,6 +1303,20 @@ impl EmiConfig {
         out.push_str(&format!("view_stack_tree = \"{}\"\n", self.binds.view_stack_tree.to_config_str()));
         out.push_str(&format!("back = \"{}\"\n", self.binds.back.to_config_str()));
         out.push_str(&format!("forward = \"{}\"\n", self.binds.forward.to_config_str()));
+        out.push_str(&format!("craft_one = \"{}\"\n", self.binds.craft_one.to_config_str()));
+        out.push_str(&format!("craft_all = \"{}\"\n", self.binds.craft_all.to_config_str()));
+        out.push_str(&format!("craft_one_to_inventory = \"{}\"\n", self.binds.craft_one_to_inventory.to_config_str()));
+        out.push_str(&format!("craft_all_to_inventory = \"{}\"\n", self.binds.craft_all_to_inventory.to_config_str()));
+        out.push_str(&format!("craft_one_to_cursor = \"{}\"\n", self.binds.craft_one_to_cursor.to_config_str()));
+        out.push_str(&format!("show_craft = \"{}\"\n", self.binds.show_craft.to_config_str()));
+        out.push_str(&format!("cheat_one_to_inventory = \"{}\"\n", self.binds.cheat_one_to_inventory.to_config_str()));
+        out.push_str(&format!(
+            "cheat_stack_to_inventory = \"{}\"\n",
+            self.binds.cheat_stack_to_inventory.to_config_str()
+        ));
+        out.push_str(&format!("cheat_one_to_cursor = \"{}\"\n", self.binds.cheat_one_to_cursor.to_config_str()));
+        out.push_str(&format!("cheat_stack_to_cursor = \"{}\"\n", self.binds.cheat_stack_to_cursor.to_config_str()));
+        out.push_str(&format!("delete_cursor_stack = \"{}\"\n", self.binds.delete_cursor_stack.to_config_str()));
         out.push_str(&format!("copy_id = \"{}\"\n", self.binds.copy_id.to_config_str()));
         out.push_str(&format!("hide_stack = \"{}\"\n", self.binds.hide_stack.to_config_str()));
         out.push_str(&format!("hide_stack_by_id = \"{}\"\n", self.binds.hide_stack_by_id.to_config_str()));
@@ -1098,7 +1324,10 @@ impl EmiConfig {
         out.push_str("\n[dev]\n");
         out.push_str(&format!("dev_mode = {}\n", self.dev_mode));
         out.push_str(&format!("edit_mode = {}\n", self.edit_mode));
+        out.push_str(&format!("log_untranslated_tags = {}\n", self.log_untranslated_tags));
+        out.push_str(&format!("log_non_tag_ingredients = {}\n", self.log_non_tag_ingredients));
         out.push_str(&format!("show_recipe_ids = {}\n", self.show_recipe_ids));
+        out.push_str(&format!("show_recipe_decorators = {}\n", self.show_recipe_decorators));
         out.push_str(&format!("highlight_defaulted = {}\n", self.highlight_defaulted));
         out.push_str(&format!("highlight_exclusion_areas = {}\n", self.highlight_exclusion_areas));
         out
@@ -1176,6 +1405,16 @@ impl EmiConfig {
                     _ => {}
                 },
                 "ui" => match key.as_str() {
+                    "recipe_book_action" => {
+                        if let Some(v) = RecipeBookAction::parse(val) {
+                            cfg.recipe_book_action = v;
+                        }
+                    }
+                    "effect_location" => {
+                        if let Some(v) = EffectLocation::parse(val) {
+                            cfg.effect_location = v;
+                        }
+                    }
                     "show_hover_overlay" => {
                         if let Some(b) = parse_bool(val) {
                             cfg.show_hover_overlay = b;
@@ -1201,6 +1440,11 @@ impl EmiConfig {
                             cfg.fluid_unit = v;
                         }
                     }
+                    "use_batched_renderer" => {
+                        if let Some(b) = parse_bool(val) {
+                            cfg.use_batched_renderer = b;
+                        }
+                    }
                     "center_search_bar" => {
                         if let Some(b) = parse_bool(val) {
                             cfg.center_search_bar = b;
@@ -1224,6 +1468,22 @@ impl EmiConfig {
                     "recipe_tree_button_visibility" => {
                         if let Some(v) = ButtonVisibility::parse(val) {
                             cfg.recipe_tree_button_visibility = v;
+                        }
+                    }
+                    "emi_buttons_anchor" => {
+                        if let Some(v) = EmiButtonAnchor::parse(val) {
+                            cfg.emi_buttons_anchor = v;
+                        }
+                    }
+                    "emi_buttons_offset" => {
+                        let nums: Vec<i32> = val.split(',').filter_map(|p| p.trim().parse::<i32>().ok()).collect();
+                        if nums.len() == 2 {
+                            cfg.emi_buttons_offset = [nums[0].clamp(-512, 512), nums[1].clamp(-512, 512)];
+                        }
+                    }
+                    "inventory_search_highlight" => {
+                        if let Some(v) = InventoryHighlightStyle::parse(val) {
+                            cfg.inventory_search_highlight = v;
                         }
                     }
                     "maximum_recipe_screen_height" => {
@@ -1264,6 +1524,16 @@ impl EmiConfig {
                     "recipe_fill_button" => {
                         if let Some(b) = parse_bool(val) {
                             cfg.recipe_fill_button = b;
+                        }
+                    }
+                    "recipe_screenshot_button" => {
+                        if let Some(b) = parse_bool(val) {
+                            cfg.recipe_screenshot_button = b;
+                        }
+                    }
+                    "recipe_screenshot_scale" => {
+                        if let Ok(n) = val.parse::<u32>() {
+                            cfg.recipe_screenshot_scale = n.clamp(0, 8);
                         }
                     }
                     _ => {}
@@ -1330,6 +1600,17 @@ impl EmiConfig {
                     "view_stack_tree" => cfg.binds.view_stack_tree = KeyBind::parse_config_str(val),
                     "back" => cfg.binds.back = KeyBind::parse_config_str(val),
                     "forward" => cfg.binds.forward = KeyBind::parse_config_str(val),
+                    "craft_one" => cfg.binds.craft_one = KeyBind::parse_config_str(val),
+                    "craft_all" => cfg.binds.craft_all = KeyBind::parse_config_str(val),
+                    "craft_one_to_inventory" => cfg.binds.craft_one_to_inventory = KeyBind::parse_config_str(val),
+                    "craft_all_to_inventory" => cfg.binds.craft_all_to_inventory = KeyBind::parse_config_str(val),
+                    "craft_one_to_cursor" => cfg.binds.craft_one_to_cursor = KeyBind::parse_config_str(val),
+                    "show_craft" => cfg.binds.show_craft = KeyBind::parse_config_str(val),
+                    "cheat_one_to_inventory" => cfg.binds.cheat_one_to_inventory = KeyBind::parse_config_str(val),
+                    "cheat_stack_to_inventory" => cfg.binds.cheat_stack_to_inventory = KeyBind::parse_config_str(val),
+                    "cheat_one_to_cursor" => cfg.binds.cheat_one_to_cursor = KeyBind::parse_config_str(val),
+                    "cheat_stack_to_cursor" => cfg.binds.cheat_stack_to_cursor = KeyBind::parse_config_str(val),
+                    "delete_cursor_stack" => cfg.binds.delete_cursor_stack = KeyBind::parse_config_str(val),
                     "copy_id" => cfg.binds.copy_id = KeyBind::parse_config_str(val),
                     "hide_stack" => cfg.binds.hide_stack = KeyBind::parse_config_str(val),
                     "hide_stack_by_id" => cfg.binds.hide_stack_by_id = KeyBind::parse_config_str(val),
@@ -1346,9 +1627,24 @@ impl EmiConfig {
                             cfg.edit_mode = b;
                         }
                     }
+                    "log_untranslated_tags" => {
+                        if let Some(b) = parse_bool(val) {
+                            cfg.log_untranslated_tags = b;
+                        }
+                    }
+                    "log_non_tag_ingredients" => {
+                        if let Some(b) = parse_bool(val) {
+                            cfg.log_non_tag_ingredients = b;
+                        }
+                    }
                     "show_recipe_ids" => {
                         if let Some(b) = parse_bool(val) {
                             cfg.show_recipe_ids = b;
+                        }
+                    }
+                    "show_recipe_decorators" => {
+                        if let Some(b) = parse_bool(val) {
+                            cfg.show_recipe_decorators = b;
                         }
                     }
                     "highlight_defaulted" => {

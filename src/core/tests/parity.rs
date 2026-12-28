@@ -6,7 +6,8 @@ use std::collections::{BTreeMap, HashMap};
 use emi_core::bom::{can_craft_recipe, compute_bom, missing_slots};
 use emi_core::history::History;
 use emi_core::layout::{
-    HitTarget, MIN_WIDTH, RecipeScreenState, TAB_PAGE_SIZE, TAB_SELECTED_LIFT, compute_layout, hit_test,
+    HitTarget, MIN_WIDTH, RecipeScreenState, TAB_PAGE_SIZE, TAB_SELECTED_LIFT, compute_layout,
+    compute_layout_with_station, hit_test,
 };
 use emi_core::model::{
     ItemEntry, RecipeCategory, RecipeEntry, RecipeKind, StackKey, format_give_command, format_mod_name,
@@ -488,7 +489,14 @@ fn tab_pagination_and_hit_testing_match_emi() {
         });
     }
     let mut state = RecipeScreenState::recipes(tabs).unwrap();
-    let layout = compute_layout(&state, 640.0, 360.0, Some(460.0), None);
+    let layout = compute_layout_with_station(
+        &state,
+        640.0,
+        360.0,
+        Some(460.0),
+        None,
+        Some(emi_core::transfer::StationMenu::CraftingTable),
+    );
     assert_eq!(layout.tabs.len(), TAB_PAGE_SIZE);
     assert!(layout.tab_prev.is_some());
     assert!(layout.tab_next.is_some());
@@ -1187,7 +1195,14 @@ fn fluid_slots_containers_and_modded_fluid_machine_lookups() {
 
     // Clicking a fluid slot in layout hit-tests as HitTarget::FluidSlot
     let state = RecipeScreenState::recipes(water_uses).unwrap();
-    let layout = compute_layout(&state, 640.0, 360.0, Some(460.0), None);
+    let layout = compute_layout_with_station(
+        &state,
+        640.0,
+        360.0,
+        Some(460.0),
+        None,
+        Some(emi_core::transfer::StationMenu::CraftingTable),
+    );
     let fl_slot = layout.recipes[0].slots.iter().find(|s| s.fluid.is_some()).expect("fluid slot");
     assert_eq!(
         hit_test(&layout, fl_slot.rect[0] + 4.0, fl_slot.rect[1] + 4.0),
@@ -1435,8 +1450,7 @@ fn emi_config_roundtrip_and_presets_preserve_all_settings() {
 fn config_screen_filters_mutates_resets_and_hit_tests() {
     use emi_core::config::{EmiConfig, SidebarTheme};
     use emi_core::config_screen::{
-        ConfigField, ConfigHit, ConfigMutation, ConfigScreenState, ConfigTab, compute_config_screen_layout,
-        hit_test_config_screen, mutate_config_field,
+        ConfigField, ConfigHit, ConfigScreenState, ConfigTab, compute_config_screen_layout, hit_test_config_screen,
     };
 
     let mut cfg = EmiConfig::default();
@@ -1451,30 +1465,31 @@ fn config_screen_filters_mutates_resets_and_hit_tests() {
     assert!(filtered.rows.iter().any(|r| r.field == ConfigField::FluidUnit));
     assert!(filtered.rows.len() < 5);
 
-    // Tab filtering + mutations + reset
+    // Enum choice via ConfigEnumScreen + change_count tracking + revert
     cs.search.clear();
     cs.active_tab = ConfigTab::Sidebars;
-    let reload = mutate_config_field(
-        &mut cfg,
-        ConfigField::SidebarTheme(emi_core::config::SidebarSide::Left),
-        ConfigMutation::Primary { right_click: false },
-    );
-    assert!(!reload);
-    assert_eq!(cfg.left_sidebar.theme, SidebarTheme::Vanilla);
     let sb_layout = compute_config_screen_layout(&cfg, &cs, 640.0, 360.0);
     let theme_row = sb_layout
         .rows
         .iter()
         .find(|r| r.field == ConfigField::SidebarTheme(emi_core::config::SidebarSide::Left))
         .expect("left sidebar theme row");
-    assert!(theme_row.reset_btn.is_some(), "modified setting must show Reset button");
-
-    mutate_config_field(
-        &mut cfg,
-        ConfigField::SidebarTheme(emi_core::config::SidebarSide::Left),
-        ConfigMutation::Reset,
+    assert_eq!(
+        hit_test_config_screen(&sb_layout, theme_row.primary_btn[0] + 5.0, theme_row.primary_btn[1] + 5.0),
+        ConfigHit::OpenEnum(emi_core::config_screen::EnumTarget::SidebarTheme(emi_core::config::SidebarSide::Left))
     );
+    let reload = emi_core::config_screen::apply_enum_choice(
+        &mut cfg,
+        emi_core::config_screen::EnumTarget::SidebarTheme(emi_core::config::SidebarSide::Left),
+        "vanilla",
+    );
+    assert!(!reload);
+    assert_eq!(cfg.left_sidebar.theme, SidebarTheme::Vanilla);
+    assert!(cs.change_count(&cfg) >= 1, "modified setting must bump change_count");
+
+    cfg = cs.backup.clone();
     assert_eq!(cfg.left_sidebar.theme, SidebarTheme::Transparent);
+    assert_eq!(cs.change_count(&cfg), 0);
 }
 
 // =========================================================================
@@ -1730,4 +1745,143 @@ fn bom_and_recipe_screen_fit_between_left_and_right_sidebars_on_narrow_screen() 
         rec_layout.panel[0] + rec_layout.panel[2],
         rp
     );
+}
+
+#[test]
+fn crafting_table_and_inventory_2x2_transfer_plans_correctly() {
+    use emi_core::transfer::{SlotSnapshot, StationMenu, TransferStep, plan_station_transfer, recipe_fits_station};
+
+    // Chest 3x3 recipe (8 oak_planks around empty center)
+    let mut chest_grid: [Vec<ItemEntry>; 9] = Default::default();
+    for i in [0, 1, 2, 3, 5, 6, 7, 8] {
+        chest_grid[i] = vec![ItemEntry::plain("minecraft:oak_planks")];
+    }
+    let chest = RecipeEntry {
+        id: "minecraft:chest".into(),
+        category: RecipeCategory::Crafting,
+        kind: RecipeKind::Crafting {
+            slots: chest_grid,
+            output: ItemEntry::plain("minecraft:chest"),
+            shapeless: false,
+            note: String::new(),
+        },
+        transferable: true,
+        supports_tree: true,
+    };
+    assert!(recipe_fits_station(&chest, StationMenu::CraftingTable));
+    assert!(!recipe_fits_station(&chest, StationMenu::Inventory));
+
+    // CraftingTable has 46 slots: 0=output, 1..=9=grid, 10..46=player inventory
+    let mut slots: Vec<SlotSnapshot> = vec![SlotSnapshot { item: None }; 46];
+    slots[10] = SlotSnapshot { item: Some(ItemEntry::with_count("minecraft:oak_planks", 16)) };
+    let plan = plan_station_transfer(StationMenu::CraftingTable, &chest, &slots, true, false, None)
+        .expect("chest transfer plan");
+    assert!(!plan.is_empty(), "single chest transfer must emit clicks");
+    let placed_slots: Vec<usize> = plan
+        .iter()
+        .filter_map(|c| match c {
+            TransferStep::PickupRight(slot) if (1..=9).contains(slot) => Some(*slot),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(placed_slots, vec![1, 2, 3, 4, 6, 7, 8, 9]);
+
+    // Shift-click max transfer with 16 planks places 2 per slot (2 chests) across all 8 ring slots
+    let max_plan =
+        plan_station_transfer(StationMenu::CraftingTable, &chest, &slots, true, true, None).expect("max chest plan");
+    let mut touched_slots = std::collections::BTreeSet::<usize>::new();
+    for c in &max_plan {
+        match c {
+            TransferStep::PickupRight(slot) | TransferStep::PickupLeft(slot) if (1..=9).contains(slot) => {
+                touched_slots.insert(*slot);
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(touched_slots.into_iter().collect::<Vec<_>>(), vec![1, 2, 3, 4, 6, 7, 8, 9]);
+
+    // 1x1 recipe (oak_log -> 4 oak_planks, centered at grid slot 4 in display) MUST compact into 2x2 inventory slot 1!
+    let mut planks_grid: [Vec<ItemEntry>; 9] = Default::default();
+    planks_grid[4] = vec![ItemEntry::plain("minecraft:oak_log")];
+    let planks = RecipeEntry {
+        id: "minecraft:oak_planks".into(),
+        category: RecipeCategory::Crafting,
+        kind: RecipeKind::Crafting {
+            slots: planks_grid,
+            output: ItemEntry::with_count("minecraft:oak_planks", 4),
+            shapeless: true,
+            note: String::new(),
+        },
+        transferable: true,
+        supports_tree: true,
+    };
+    assert!(recipe_fits_station(&planks, StationMenu::Inventory));
+    let mut inv_slots: Vec<SlotSnapshot> = vec![SlotSnapshot { item: None }; 46];
+    inv_slots[9] = SlotSnapshot { item: Some(ItemEntry::with_count("minecraft:oak_log", 4)) };
+    let inv_plan =
+        plan_station_transfer(StationMenu::Inventory, &planks, &inv_slots, true, false, None).expect("2x2 transfer");
+    assert!(
+        inv_plan.iter().any(|c| matches!(c, TransferStep::PickupRight(1))),
+        "2x2 inventory transfer must place ingredient into slot 1: {inv_plan:?}"
+    );
+}
+
+#[test]
+fn config_enum_screen_and_scrollbar_drag_work() {
+    use emi_core::config::{CheatMode, EmiButtonAnchor, EmiConfig, InventoryHighlightStyle, RecipeBookAction};
+    use emi_core::config_screen::{
+        ConfigField, ConfigHit, ConfigScreenState, EnumTarget, apply_enum_choice, build_enum_picker,
+        compute_config_screen_layout, hit_test_config_screen,
+    };
+
+    let mut cfg = EmiConfig::default();
+    let mut cs = ConfigScreenState::open(&cfg);
+    let layout = compute_config_screen_layout(&cfg, &cs, 640.0, 360.0);
+    assert!(layout.max_scroll > 200.0, "full upstream config must be scrollable");
+    let track = layout.scrollbar_track.expect("scrollbar track");
+    let thumb = layout.scrollbar_thumb.expect("scrollbar thumb");
+    assert_eq!(track[0], 634.0, "scrollbar must sit flush right at width - 6");
+
+    // Drag scrollbar halfway down
+    assert_eq!(hit_test_config_screen(&layout, thumb[0] + 2.0, thumb[1] + 4.0), ConfigHit::ScrollbarThumb);
+    cs.scrollbar_dragging = true;
+    cs.scrollbar_drag_offset = 4.0;
+    cs.update_scrollbar_drag(&layout, track[1] + track[3] * 0.5);
+    assert!(cs.scroll > 50.0, "scrollbar drag must scroll list, got {}", cs.scroll);
+
+    // Clicking CheatMode opens ConfigEnumScreen with True / Creative / False
+    cs.scroll = 0.0;
+    let top_layout = compute_config_screen_layout(&cfg, &cs, 640.0, 360.0);
+    let cheat_row = top_layout.rows.iter().find(|r| r.field == ConfigField::CheatMode).expect("cheat mode row");
+    assert_eq!(
+        hit_test_config_screen(&top_layout, cheat_row.primary_btn[0] + 10.0, cheat_row.primary_btn[1] + 5.0),
+        ConfigHit::OpenEnum(EnumTarget::CheatMode)
+    );
+    let picker = build_enum_picker(&cfg, EnumTarget::CheatMode);
+    let first_key = picker.choices[0].value_key;
+    cs.enum_picker = Some(picker);
+    let ep_layout = compute_config_screen_layout(&cfg, &cs, 640.0, 360.0);
+    let ep = ep_layout.enum_picker.as_ref().expect("enum picker layout");
+    assert_eq!(ep.choices.len(), 3);
+    assert_eq!(
+        hit_test_config_screen(&ep_layout, ep.choices[0].rect[0] + 10.0, ep.choices[0].rect[1] + 5.0),
+        ConfigHit::EnumChoice(0)
+    );
+    apply_enum_choice(&mut cfg, EnumTarget::CheatMode, first_key);
+    assert_eq!(cfg.cheat_mode, CheatMode::True);
+
+    // New upstream fields roundtrip cleanly through TOML
+    cfg.recipe_book_action = RecipeBookAction::ToggleVisibility;
+    cfg.emi_buttons_anchor = EmiButtonAnchor::SearchRight;
+    cfg.emi_buttons_offset = [12, -8];
+    cfg.inventory_search_highlight = InventoryHighlightStyle::Outline;
+    cfg.recipe_screenshot_button = true;
+    cfg.recipe_screenshot_scale = 3;
+    let parsed = EmiConfig::from_text(&cfg.to_text());
+    assert_eq!(parsed.recipe_book_action, RecipeBookAction::ToggleVisibility);
+    assert_eq!(parsed.emi_buttons_anchor, EmiButtonAnchor::SearchRight);
+    assert_eq!(parsed.emi_buttons_offset, [12, -8]);
+    assert_eq!(parsed.inventory_search_highlight, InventoryHighlightStyle::Outline);
+    assert!(parsed.recipe_screenshot_button);
+    assert_eq!(parsed.recipe_screenshot_scale, 3);
 }

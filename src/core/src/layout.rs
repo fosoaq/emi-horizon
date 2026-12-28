@@ -6,7 +6,7 @@
 use crate::bom::{BomReport, DefaultRecipes, TreeNode, TreeResolutions};
 use crate::config::{EmiConfig, SidebarSide};
 use crate::model::{CategoryTab, FluidEntry, ItemEntry, RecipeEntry, RecipeKind, StackKey};
-use crate::transfer::StationMenu;
+use crate::transfer::{StationMenu, recipe_fits_station};
 
 /// Recipe Screen layout options derived from `EmiConfig`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -18,6 +18,7 @@ pub struct RecipeScreenOpts {
     pub show_default_button: bool,
     pub show_tree_button: bool,
     pub show_fill_button: bool,
+    pub show_screenshot_button: bool,
     pub bom_crafting_mode: bool,
     pub bom_pan: [f32; 2],
     pub bom_zoom: i32,
@@ -34,6 +35,7 @@ impl Default for RecipeScreenOpts {
             show_default_button: true,
             show_tree_button: true,
             show_fill_button: true,
+            show_screenshot_button: false,
             bom_crafting_mode: false,
             bom_pan: [0.0, 0.0],
             bom_zoom: 0,
@@ -52,6 +54,7 @@ impl RecipeScreenOpts {
             show_default_button: cfg.recipe_default_button,
             show_tree_button: cfg.recipe_tree_button,
             show_fill_button: cfg.recipe_fill_button,
+            show_screenshot_button: cfg.recipe_screenshot_button,
             bom_crafting_mode,
             bom_pan,
             bom_zoom,
@@ -210,6 +213,7 @@ pub struct SlotLayout {
     pub item_pos: [f32; 2],
     pub is_output: bool,
     pub is_large: bool,
+    pub draw_back: bool,
     /// Index into `recipe.input_slots()` if `!is_output` and non-empty.
     pub input_index: Option<usize>,
     pub stacks: Vec<ItemEntry>,
@@ -228,7 +232,7 @@ impl SlotLayout {
         input_index: Option<usize>,
         stacks: Vec<ItemEntry>,
     ) -> Self {
-        Self { rect, item_pos, is_output, is_large, input_index, stacks, fluid: None, chance: None }
+        Self { rect, item_pos, is_output, is_large, draw_back: true, input_index, stacks, fluid: None, chance: None }
     }
 
     fn fluid_slot(rect: [f32; 4], is_output: bool, fluid: FluidEntry) -> Self {
@@ -237,6 +241,7 @@ impl SlotLayout {
             item_pos: [rect[0] + 1.0, rect[1] + 1.0],
             is_output,
             is_large: false,
+            draw_back: true,
             input_index: None,
             stacks: Vec::new(),
             fluid: Some(fluid),
@@ -252,6 +257,7 @@ pub enum DecorationLayout {
     Flame { rect: [f32; 4], infini_burn: bool },
     Plus { rect: [f32; 4] },
     Shapeless { rect: [f32; 4] },
+    BrewingStand { rect: [f32; 4] },
     BrewingArrow { rect: [f32; 4] },
     Text { pos: [f32; 2], text: String, color: u32 },
 }
@@ -262,11 +268,14 @@ pub struct RecipeBlockLayout {
     pub recipe_index: usize,
     pub recipe_id: String,
     pub rect: [f32; 4],
+    /// Exact `RecipeBackground` 9-patch frame (`[ox - 4, oy - 4, display_w + 8, display_h + 8]`).
+    pub background_rect: [f32; 4],
     pub slots: Vec<SlotLayout>,
     pub decorations: Vec<DecorationLayout>,
     pub fill_button: Option<[f32; 4]>,
     pub tree_button: Option<[f32; 4]>,
     pub default_button: Option<[f32; 4]>,
+    pub screenshot_button: Option<[f32; 4]>,
     pub is_default: bool,
     /// Present in Recipe Tree resolution-picker mode (`✓` to choose this recipe for the tree node).
     pub resolve_button: Option<[f32; 4]>,
@@ -530,9 +539,10 @@ pub fn compute_layout_full(
 }
 
 fn recipe_can_fill(recipe: &RecipeEntry, open_station: Option<StationMenu>) -> bool {
-    recipe.transferable
-        || open_station
-            .is_some_and(|station| !station.is_crafting_grid() && station.supports_category(&recipe.category))
+    match open_station {
+        Some(station) => recipe_fits_station(recipe, station),
+        None => false,
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -563,6 +573,7 @@ fn compute_recipes_layout(
                 (opts.show_fill_button && recipe_can_fill(r, open_station))
                     || (opts.show_tree_button && r.supports_tree)
                     || (opts.show_default_button && r.supports_tree)
+                    || opts.show_screenshot_button
             };
             let extra = if has_btn { 18.0 } else { 0.0 };
             r.display_width() + extra
@@ -683,10 +694,10 @@ fn compute_recipes_layout(
         (None, None)
     };
 
-    // Lay out recipes on the active page.
+    // Lay out recipes on the active page (`y + 39` leaves 4px room for the top RecipeBackground 9-patch).
     let mut recipe_blocks = Vec::new();
     let inner_w = bg_w - 16.0;
-    let mut ry = y + 37.0;
+    let mut ry = y + 39.0;
     if let Some(indices) = pages.get(page_index) {
         for &recipe_idx in indices {
             let recipe = &current_tab.recipes[recipe_idx];
@@ -746,8 +757,9 @@ fn layout_recipe_block(
     let show_fill = !resolving && opts.show_fill_button && recipe_can_fill(recipe, open_station);
     let show_tree = !resolving && opts.show_tree_button && recipe.supports_tree;
     let show_default = !resolving && opts.show_default_button && recipe.supports_tree;
+    let show_screenshot = !resolving && opts.show_screenshot_button;
     let show_resolve = resolving && recipe.supports_tree;
-    let has_actions = show_fill || show_tree || show_default || show_resolve;
+    let has_actions = show_fill || show_tree || show_default || show_screenshot || show_resolve;
     let content_w = recipe.display_width() + if has_actions { 16.0 } else { 0.0 };
     let ox = area_x + ((inner_w - content_w) / 2.0).floor().max(0.0);
     let oy = area_y;
@@ -1025,33 +1037,50 @@ fn layout_recipe_block(
             }
         }
         RecipeKind::Brewing { bottle, reagent, output } => {
-            // Bottle + Reagent -> Arrow -> Output potion.
-            slots.push(SlotLayout::item_slot(
-                [ox, oy + 9.0, SLOT_SIZE, SLOT_SIZE],
-                [ox + 1.0, oy + 10.0],
+            // Exact `EmiBrewingRecipe.java:64-75`: `gui/container/brewing_stand` [16, 14, 103, 61]
+            // with blaze powder (0, 2), bottle (39, 36), reagent (62, 2), output (85, 36) without slot backs.
+            decorations.push(DecorationLayout::BrewingStand { rect: [ox, oy, 103.0, 61.0] });
+            let mut blaze = SlotLayout::item_slot(
+                [ox, oy + 2.0, SLOT_SIZE, SLOT_SIZE],
+                [ox + 1.0, oy + 3.0],
+                false,
+                false,
+                None,
+                vec![ItemEntry::plain("minecraft:blaze_powder")],
+            );
+            blaze.draw_back = false;
+            slots.push(blaze);
+            let mut bottle_slot = SlotLayout::item_slot(
+                [ox + 39.0, oy + 36.0, SLOT_SIZE, SLOT_SIZE],
+                [ox + 40.0, oy + 37.0],
                 false,
                 false,
                 Some(0),
                 bottle.clone(),
-            ));
-            slots.push(SlotLayout::item_slot(
-                [ox + 22.0, oy + 9.0, SLOT_SIZE, SLOT_SIZE],
-                [ox + 23.0, oy + 10.0],
+            );
+            bottle_slot.draw_back = false;
+            slots.push(bottle_slot);
+            let mut reagent_slot = SlotLayout::item_slot(
+                [ox + 62.0, oy + 2.0, SLOT_SIZE, SLOT_SIZE],
+                [ox + 63.0, oy + 3.0],
                 false,
                 false,
                 Some(1),
                 reagent.clone(),
-            ));
-            decorations.push(DecorationLayout::BrewingArrow { rect: [ox + 44.0, oy + 10.0, 24.0, 16.0] });
-            slots.push(SlotLayout::item_slot(
-                [ox + 72.0, oy + 5.0, LARGE_SLOT_SIZE, LARGE_SLOT_SIZE],
-                [ox + 77.0, oy + 10.0],
+            );
+            reagent_slot.draw_back = false;
+            slots.push(reagent_slot);
+            let mut out_slot = SlotLayout::item_slot(
+                [ox + 85.0, oy + 36.0, SLOT_SIZE, SLOT_SIZE],
+                [ox + 86.0, oy + 37.0],
                 true,
-                true,
+                false,
                 None,
                 vec![output.clone()],
-            ));
-            action_x = ox + 100.0;
+            );
+            out_slot.draw_back = false;
+            slots.push(out_slot);
+            action_x = ox + 106.0;
             action_y = oy + 12.0;
         }
         RecipeKind::WorldInteraction {
@@ -1285,18 +1314,21 @@ fn layout_recipe_block(
 
     let is_default = defaults.is_default(recipe);
     // Exact `RecipeDisplay.addButtons` bottom-up stacking (`RecipeDisplay.java:105-127`).
-    let (fill_button, tree_button, default_button, resolve_button) = if show_resolve {
-        (None, None, None, Some([action_x, action_y, ACTION_BTN_SIZE, ACTION_BTN_SIZE]))
+    let (fill_button, tree_button, default_button, screenshot_button, resolve_button) = if show_resolve {
+        (None, None, None, None, Some([action_x, action_y, ACTION_BTN_SIZE, ACTION_BTN_SIZE]))
     } else {
         let mut kinds: Vec<u8> = Vec::new();
-        if show_fill {
-            kinds.push(0);
+        if show_screenshot {
+            kinds.push(3);
+        }
+        if show_default {
+            kinds.push(2);
         }
         if show_tree {
             kinds.push(1);
         }
-        if show_default {
-            kinds.push(2);
+        if show_fill {
+            kinds.push(0);
         }
         let max_rows = (((rh + 10.0) / 14.0).floor() as usize).max(1);
         let used = kinds.len().min(max_rows);
@@ -1305,7 +1337,8 @@ fn layout_recipe_block(
         let mut fill = None;
         let mut tree = None;
         let mut def_btn = None;
-        let bx = (ox + recipe.display_width() + 5.0).max(action_x);
+        let mut shot_btn = None;
+        let bx = (ox + recipe.display_width() + 6.0).max(action_x);
         for (i, k) in kinds.iter().rev().enumerate() {
             let col = i / max_rows;
             let row = i % max_rows;
@@ -1314,21 +1347,24 @@ fn layout_recipe_block(
                 0 => fill = Some(rect),
                 1 => tree = Some(rect),
                 2 => def_btn = Some(rect),
+                3 => shot_btn = Some(rect),
                 _ => {}
             }
         }
-        (fill, tree, def_btn, None)
+        (fill, tree, def_btn, shot_btn, None)
     };
 
     RecipeBlockLayout {
         recipe_index,
         recipe_id: recipe.id.clone(),
         rect: [area_x, area_y, inner_w, rh],
+        background_rect: [ox - 4.0, oy - 4.0, recipe.display_width() + 8.0, rh + 8.0],
         slots,
         decorations,
         fill_button,
         tree_button,
         default_button,
+        screenshot_button,
         is_default,
         resolve_button,
     }
@@ -1720,6 +1756,10 @@ pub enum HitTarget {
         recipe_index: usize,
         recipe_id: String,
     },
+    ScreenshotButton {
+        recipe_index: usize,
+        recipe_id: String,
+    },
     ResolveButton {
         recipe_index: usize,
     },
@@ -1820,6 +1860,13 @@ pub fn hit_test(layout: &ScreenLayout, mx: f32, my: f32) -> HitTarget {
             let _ = r;
             return HitTarget::DefaultButton { recipe_index: block.recipe_index, recipe_id: block.recipe_id.clone() };
         }
+        if let Some(r) = block.screenshot_button.filter(|r| rect_contains(*r, mx, my)) {
+            let _ = r;
+            return HitTarget::ScreenshotButton {
+                recipe_index: block.recipe_index,
+                recipe_id: block.recipe_id.clone(),
+            };
+        }
         for (slot_index, slot) in block.slots.iter().enumerate() {
             if rect_contains(slot.rect, mx, my) {
                 if let Some(fluid) = &slot.fluid {
@@ -1837,10 +1884,16 @@ pub fn hit_test(layout: &ScreenLayout, mx: f32, my: f32) -> HitTarget {
             }
         }
         for dec in &block.decorations {
-            if let DecorationLayout::Arrow { rect, tooltip: Some(tip), .. } = dec {
-                if rect_contains(*rect, mx, my) {
+            match dec {
+                DecorationLayout::Arrow { rect, tooltip: Some(tip), .. } if rect_contains(*rect, mx, my) => {
                     return HitTarget::DecorationTooltip(tip.clone());
                 }
+                DecorationLayout::BrewingStand { rect }
+                    if rect_contains([rect[0] + 81.0, rect[1] + 2.0, 9.0, 28.0], mx, my) =>
+                {
+                    return HitTarget::DecorationTooltip("20.0s".into());
+                }
+                _ => {}
             }
         }
     }

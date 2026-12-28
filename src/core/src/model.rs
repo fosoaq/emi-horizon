@@ -507,7 +507,7 @@ impl RecipeEntry {
             RecipeKind::Anvil { .. } => 125.0,
             RecipeKind::Grinding { .. } => 112.0,
             RecipeKind::Info { .. } => 144.0,
-            RecipeKind::Brewing { .. } => 96.0,
+            RecipeKind::Brewing { .. } => 120.0,
             RecipeKind::WorldInteraction { output_item, output_fluid, .. } => {
                 let out_n = usize::from(output_item.is_some()) + usize::from(output_fluid.is_some());
                 84.0 + out_n.max(1) as f32 * 18.0
@@ -568,7 +568,7 @@ impl RecipeEntry {
                 let lines = text.lines().count().clamp(1, 8) as f32;
                 24.0 + lines * 10.0
             }
-            RecipeKind::Brewing { .. } => 36.0,
+            RecipeKind::Brewing { .. } => 61.0,
             RecipeKind::WorldInteraction { note, .. } => {
                 if note.is_empty() {
                     20.0

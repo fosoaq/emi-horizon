@@ -32,8 +32,8 @@ use emi_core::bom::{
 use emi_core::chess::ChessBoard;
 use emi_core::config::{CheatMode, EmiConfig, ItemOrder, KeyBind, SidebarSide, SidebarType};
 use emi_core::config_screen::{
-    ConfigField, ConfigHit, ConfigMutation, ConfigScreenState, compute_config_screen_layout, hit_test_config_screen,
-    jump_scroll_offset, mutate_config_field,
+    ConfigField, ConfigHit, ConfigMutation, ConfigScreenState, apply_enum_choice, build_enum_picker,
+    compute_config_screen_layout, get_int_value, hit_test_config_screen, jump_scroll_offset, mutate_config_field,
 };
 use emi_core::history::History;
 use emi_core::layout::{
@@ -48,14 +48,14 @@ use emi_core::sidebar::{
     SidebarCounts, SidebarHit, SidebarManagerLayout, SidebarManagerState, compute_sidebar_manager_layout,
     hit_test_sidebar_manager,
 };
-use emi_core::transfer::StationMenu;
+use emi_core::transfer::{StationMenu, recipe_fits_station};
 use mod_api::{
-    ClientHost, ClientTickPostEvent, Config, ConfigKind, ConfigLoadingEvent, ConfigPath, ConfigReloadingEvent,
-    DataLoadContext, Flow, Hooks, HostSide, ItemKey, ItemStack, KeyConflictContext, KeyRegistration,
-    LootTableLoadEvent, RegisterConfigsEvent, RenderFramePostEvent, ScreenCharTypedPreEvent, ScreenClosingEvent,
-    ScreenExclusionAreasEvent, ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent,
-    ScreenMouseButtonReleasedPreEvent, ScreenMouseDraggedPreEvent, ScreenMouseScrolledPreEvent,
-    ScreenRenderForegroundEvent, ScreenRenderPostEvent, ScreenRenderPreEvent,
+    ClientHost, ClientTickPostEvent, CommandEvent, Config, ConfigKind, ConfigLoadingEvent, ConfigPath,
+    ConfigReloadingEvent, DataLoadContext, Flow, Hooks, HostSide, ItemKey, ItemStack, KeyConflictContext,
+    KeyRegistration, LootTableLoadEvent, RegisterClientCommandsEvent, RegisterConfigsEvent, RenderFramePostEvent,
+    ScreenCharTypedPreEvent, ScreenClosingEvent, ScreenExclusionAreasEvent, ScreenKeyPressedPreEvent,
+    ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent, ScreenMouseDraggedPreEvent,
+    ScreenMouseScrolledPreEvent, ScreenRenderForegroundEvent, ScreenRenderPostEvent, ScreenRenderPreEvent, SoundPlay,
 };
 
 pub(crate) const ID: &str = "emi";
@@ -95,10 +95,47 @@ fn rects_almost_equal(a: [f32; 4], b: [f32; 4]) -> bool {
     (a[0] - b[0]).abs() < 0.5 && (a[1] - b[1]).abs() < 0.5 && (a[2] - b[2]).abs() < 0.5 && (a[3] - b[3]).abs() < 0.5
 }
 
+fn play_click_sound(host: &dyn ClientHost) {
+    let _ = host.play_local_sound(&SoundPlay::ui("minecraft:ui.button.click"), 0);
+}
+
+fn is_bind_field(field: ConfigField) -> bool {
+    matches!(
+        field,
+        ConfigField::BindToggleVisibility
+            | ConfigField::BindFocusSearch
+            | ConfigField::BindClearSearch
+            | ConfigField::BindDisplayAllRecipes
+            | ConfigField::BindViewRecipes
+            | ConfigField::BindViewUses
+            | ConfigField::BindFavorite
+            | ConfigField::BindDefaultStack
+            | ConfigField::BindViewStackTree
+            | ConfigField::BindViewTree
+            | ConfigField::BindBack
+            | ConfigField::BindForward
+            | ConfigField::BindCraftOne
+            | ConfigField::BindCraftAll
+            | ConfigField::BindCraftOneToInventory
+            | ConfigField::BindCraftAllToInventory
+            | ConfigField::BindCraftOneToCursor
+            | ConfigField::BindShowCraft
+            | ConfigField::BindCheatOneToInventory
+            | ConfigField::BindCheatStackToInventory
+            | ConfigField::BindCheatOneToCursor
+            | ConfigField::BindCheatStackToCursor
+            | ConfigField::BindDeleteCursorStack
+            | ConfigField::BindCopyId
+            | ConfigField::BindHideStack
+            | ConfigField::BindHideStackById
+    )
+}
+
 enum PendingAction {
     TransferRecipe { id: String, max: bool },
-    TransferStation { station: StationMenu, recipe: RecipeEntry, max: bool },
+    TransferStation { station: StationMenu, recipe: RecipeEntry, max: bool, take_output: bool },
     Give { entry: ItemEntry, full: bool },
+    TakeScreenshot,
     SaveConfig,
     SaveFavorites,
     SaveDefaults,
@@ -149,6 +186,8 @@ struct State {
     bom_zoom: i32,
     bom_dragging: bool,
     drag_fav_from: Option<usize>,
+    locked_craftable: Option<(SidebarType, usize, ItemEntry, String)>,
+    disabled_toast_start: Option<u64>,
 
     tick_counter: u64,
     last_craftables_tick: u64,
@@ -198,6 +237,8 @@ impl Default for State {
             bom_zoom: 0,
             bom_dragging: false,
             drag_fav_from: None,
+            locked_craftable: None,
+            disabled_toast_start: None,
             tick_counter: 0,
             last_craftables_tick: 0,
             last_mouse: [0.0, 0.0],
@@ -277,6 +318,8 @@ impl State {
         self.search_focused = false;
         self.bom_dragging = false;
         self.drag_fav_from = None;
+        self.locked_craftable = None;
+        self.disabled_toast_start = None;
         self.last_own_exclusions.clear();
         self.last_exclusions.clear();
         self.pending.clear();
@@ -601,7 +644,8 @@ impl State {
         }
     }
 
-    fn sidebar_data(&self) -> ui::SidebarData<'_> {
+    fn sidebar_data(&self, host: &dyn ClientHost) -> ui::SidebarData<'_> {
+        let cursor_held = host.screen_menu().and_then(|m| m.carried(host)).flatten().is_some();
         ui::SidebarData {
             index: &self.shown,
             craftables: &self.craftables,
@@ -616,6 +660,8 @@ impl State {
             search_focused: self.search_focused,
             search_highlight: self.search_highlight,
             drag_fav_from: self.drag_fav_from,
+            locked_craftable: self.locked_craftable.as_ref().map(|(k, i, e, _)| (*k, *i, e.clone())),
+            cursor_held,
             tick: self.tick_counter,
         }
     }
@@ -735,14 +781,14 @@ impl State {
         false
     }
 
-    fn trigger_fill_recipe(&mut self, host: &dyn ClientHost, recipe: &RecipeEntry, max: bool) {
+    fn trigger_fill_recipe(&mut self, host: &dyn ClientHost, recipe: &RecipeEntry, max: bool, take_output: bool) {
         if let Some(out) = recipe.primary_output() {
             self.record_craft(out.identity());
         }
         let open_station = Self::open_station(host);
         if let Some(station) = open_station {
-            if !station.is_crafting_grid() && station.supports_category(&recipe.category) {
-                self.pending.push(PendingAction::TransferStation { station, recipe: recipe.clone(), max });
+            if recipe_fits_station(recipe, station) {
+                self.pending.push(PendingAction::TransferStation { station, recipe: recipe.clone(), max, take_output });
                 self.history.close();
                 return;
             }
@@ -761,12 +807,26 @@ impl State {
                     host.transfer_recipe_id(&id, max);
                     self.refresh_live_inventory_views(host);
                 }
-                PendingAction::TransferStation { station, recipe, max } => {
-                    recipes::execute_station_transfer(host, &self.ids, &self.index, station, &recipe, max);
+                PendingAction::TransferStation { station, recipe, max, take_output } => {
+                    let ok = recipes::execute_station_transfer(
+                        host,
+                        &self.ids,
+                        &self.index,
+                        station,
+                        &recipe,
+                        max,
+                        take_output,
+                    );
+                    if !ok && !recipe.id.is_empty() {
+                        host.transfer_recipe_id(&recipe.id, max);
+                    }
                     self.refresh_live_inventory_views(host);
                 }
                 PendingAction::Give { entry, full } => {
                     give_entry(host, &self.id_to_key, &self.stack_cache, &entry, full);
+                }
+                PendingAction::TakeScreenshot => {
+                    let _ = host.request_screenshot();
                 }
                 PendingAction::SaveConfig => self.save_config(host),
                 PendingAction::SaveFavorites => self.save_favorites(host),
@@ -849,6 +909,55 @@ impl Hooks for Emi {
 
     fn register_configs(&self, _: HostSide<'_>, event: &mut RegisterConfigsEvent<'_>) {
         event.configs.push(Config::new(ID, ConfigKind::Client, &EmiConfig::default().to_text()));
+    }
+
+    fn register_client_commands(&self, _: &mut dyn ClientHost, event: &mut RegisterClientCommandsEvent<'_>) {
+        event.commands.push(mod_api::Command::new("emi view recipe <id:id>"));
+        event.commands.push(mod_api::Command::new("emi view tree"));
+        event.commands.push(mod_api::Command::new("emi tree goal <id:id>"));
+        event.commands.push(mod_api::Command::new("emi tree resolution <id:id>"));
+    }
+
+    fn command(&self, host: &mut dyn ClientHost, event: &mut CommandEvent<'_>) -> Flow {
+        let parts: Vec<&str> = event.command.split_whitespace().collect();
+        if parts.first().copied() != Some("emi") {
+            return Flow::Continue;
+        }
+        let Ok(mut state) = self.state.lock() else {
+            return Flow::Cancel;
+        };
+        match parts.as_slice() {
+            ["emi", "view", "recipe", id] => {
+                if let Some(rec) = state.index.get_by_id(id).cloned() {
+                    let tabs =
+                        vec![emi_core::model::CategoryTab { category: rec.category.clone(), recipes: vec![rec] }];
+                    if let Some(screen) = RecipeScreenState::recipes(tabs) {
+                        state.history.open(screen);
+                        state.search_focused = false;
+                        play_click_sound(host);
+                    }
+                }
+            }
+            ["emi", "view", "tree"] => {
+                state.open_active_tree();
+                play_click_sound(host);
+            }
+            ["emi", "tree", "goal", id] => {
+                if let Some(rec) = state.index.get_by_id(id).cloned() {
+                    state.open_bom(rec);
+                    play_click_sound(host);
+                }
+            }
+            ["emi", "tree", "resolution", id] => {
+                if let Some(rec) = state.index.get_by_id(id).cloned() {
+                    state.defaults.toggle(&rec);
+                    state.pending.push(PendingAction::SaveDefaults);
+                    play_click_sound(host);
+                }
+            }
+            _ => {}
+        }
+        Flow::Cancel
     }
 
     fn config_loading(&self, _: HostSide<'_>, event: &mut ConfigLoadingEvent<'_>) {
@@ -1050,6 +1159,7 @@ impl Hooks for Emi {
             event.draw,
             &state.ids,
             state.search_highlight && !state.query.trim().is_empty(),
+            state.config.inventory_search_highlight,
             &state.matched_keys,
             &state.crafting_mode_needs,
             event.screen.id,
@@ -1061,7 +1171,7 @@ impl Hooks for Emi {
         state.last_right_panel_left = sb_layout.right_panel_left;
 
         let ext = state.filtered_exclusions();
-        let data = state.sidebar_data();
+        let data = state.sidebar_data(host);
         ui::draw_sidebar_manager(
             host,
             event.draw,
@@ -1079,23 +1189,44 @@ impl Hooks for Emi {
         if !is_supported_screen(event.screen.id) {
             return;
         }
-        let Ok(state) = self.state.try_lock() else { return };
+        let Ok(mut state) = self.state.try_lock() else { return };
         let screen_size = event.draw.size();
 
-        // 1. Full-screen EMI Config Screen / Presets Screen
-        if let Some(cs) = &state.config_screen {
-            let layout = compute_config_screen_layout(&state.config, cs, screen_size[0], screen_size[1]);
+        // 1. Full-screen EMI Config Screen / ConfigEnumScreen / Presets Screen
+        if state.config_screen.is_some() {
+            let cs_snap = state.config_screen.clone().unwrap();
+            let mut layout = compute_config_screen_layout(&state.config, &cs_snap, screen_size[0], screen_size[1]);
+            if cs_snap.scrollbar_dragging {
+                if let Some(cs_mut) = state.config_screen.as_mut() {
+                    cs_mut.update_scrollbar_drag(&layout, event.screen.mouse[1]);
+                }
+                let cs_updated = state.config_screen.as_ref().unwrap();
+                layout = compute_config_screen_layout(&state.config, cs_updated, screen_size[0], screen_size[1]);
+            }
+            let cs_ref = state.config_screen.as_ref().unwrap();
             config_ui::draw_config_screen(
                 host,
                 event.draw,
                 &state.config,
-                cs,
+                cs_ref,
                 &layout,
                 event.screen.mouse,
                 state.tick_counter,
             );
             config_ui::draw_config_tooltip(host, event.draw, &layout, event.screen.mouse);
             return;
+        }
+
+        // Release miscraft prevention lock once cursor leaves the locked slot.
+        if let Some((lock_kind, lock_idx, _, _)) = &state.locked_craftable {
+            let sb_layout = state.current_sidebar_layout();
+            let still_on_slot = matches!(
+                hit_test_sidebar_manager(&sb_layout, event.screen.mouse[0], event.screen.mouse[1]),
+                SidebarHit::Slot { kind, index, .. } if kind == *lock_kind && index == *lock_idx
+            );
+            if !still_on_slot {
+                state.locked_craftable = None;
+            }
         }
 
         // 2. Full-screen BoM Recipe Tree or centered Recipe Screen (+ flanking sidebars)
@@ -1106,6 +1237,7 @@ impl Hooks for Emi {
                 let bom_report = state.current_bom(host);
                 let inventory = recipes::inventory_snapshot(host, &state.ids);
                 let cycle = state.cycle_tick();
+                let is_creative = host.local_player().and_then(|p| p.is_creative(host)).unwrap_or(false);
                 ui::draw_recipe_screen(
                     host,
                     event.draw,
@@ -1124,7 +1256,7 @@ impl Hooks for Emi {
                 // Sidebars flank the Recipe Screen (not shown on full-screen BoMScreen).
                 let mut sidebar_tooltip_shown = false;
                 if !screen_state.is_bom() && state.config.enabled {
-                    let data = state.sidebar_data();
+                    let data = state.sidebar_data(host);
                     ui::draw_sidebar_manager(
                         host,
                         event.draw,
@@ -1136,7 +1268,6 @@ impl Hooks for Emi {
                         &[],
                         event.screen.mouse,
                     );
-                    let is_creative = host.local_player().and_then(|p| p.is_creative(host)).unwrap_or(false);
                     sidebar_tooltip_shown = ui::draw_sidebar_tooltip(
                         host,
                         event.draw,
@@ -1144,6 +1275,7 @@ impl Hooks for Emi {
                         &sb_layout,
                         &data,
                         &state.id_to_key,
+                        &state.stack_cache,
                         is_creative,
                         event.screen.mouse,
                     );
@@ -1159,8 +1291,10 @@ impl Hooks for Emi {
                         screen_state,
                         &layout,
                         &state.id_to_key,
+                        &state.stack_cache,
                         &inventory,
                         bom_report.as_ref(),
+                        is_creative,
                         event.screen.mouse,
                         cycle,
                     );
@@ -1172,7 +1306,7 @@ impl Hooks for Emi {
         // 3. Normal Inventory / Creative screen sidebar tooltips
         if state.config.enabled {
             let sb_layout = state.current_sidebar_layout();
-            let data = state.sidebar_data();
+            let data = state.sidebar_data(host);
             let is_creative = host.local_player().and_then(|p| p.is_creative(host)).unwrap_or(false);
             ui::draw_sidebar_tooltip(
                 host,
@@ -1181,9 +1315,17 @@ impl Hooks for Emi {
                 &sb_layout,
                 &data,
                 &state.id_to_key,
+                &state.stack_cache,
                 is_creative,
                 event.screen.mouse,
             );
+        } else if let Some(start) = state.disabled_toast_start {
+            let elapsed = state.tick_counter.saturating_sub(start);
+            if elapsed < 160 {
+                ui::draw_disabled_toast(host, event.draw, &state.config, elapsed);
+            } else {
+                state.disabled_toast_start = None;
+            }
         }
     }
 
@@ -1205,18 +1347,81 @@ impl Hooks for Emi {
         };
         state.last_mouse = [mx, my];
 
-        // 0. EMI Config Screen overlay (works identically over Inventory, Creative, and all containers!)
+        // 0. EMI Config Screen / ConfigEnumScreen / Presets Screen overlay
         if let Some(cs) = state.config_screen.clone() {
             let layout =
                 compute_config_screen_layout(&state.config, &cs, state.last_screen_size[0], state.last_screen_size[1]);
             let hit = hit_test_config_screen(&layout, mx, my);
+            let mut commit_int: Option<(ConfigField, usize, i32)> = None;
             if let Some(cs_mut) = state.config_screen.as_mut() {
                 cs_mut.search_focused = matches!(hit, ConfigHit::SearchBox);
                 if !matches!(hit, ConfigHit::Primary(_)) {
                     cs_mut.listening_bind = None;
                 }
+                if !matches!(hit, ConfigHit::IntText(_, _)) {
+                    if let Some((f, sub)) = cs_mut.focused_int.take() {
+                        if let Ok(parsed) = cs_mut.focused_int_text.trim().parse::<i32>() {
+                            commit_int = Some((f, sub, parsed));
+                        }
+                        cs_mut.focused_int_text.clear();
+                    }
+                }
+            }
+            if let Some((f, sub, value)) = commit_int {
+                mutate_config_field(&mut state.config, f, ConfigMutation::SetInt { sub, value });
+                state.pending.push(PendingAction::SaveConfig);
             }
             match hit {
+                ConfigHit::EnumChoice(idx) => {
+                    play_click_sound(host);
+                    if let Some(picker) = state.config_screen.as_mut().and_then(|c| c.enum_picker.take()) {
+                        if let Some(choice) = picker.choices.get(idx) {
+                            let reload = apply_enum_choice(&mut state.config, picker.target, choice.value_key);
+                            state.refilter();
+                            state.pending.push(PendingAction::SaveConfig);
+                            state.pending.push(PendingAction::SyncLegacySettings);
+                            if reload {
+                                state.pending.push(PendingAction::ReloadIndex);
+                            }
+                        }
+                    }
+                }
+                ConfigHit::EnumDone => {
+                    play_click_sound(host);
+                    if let Some(cs_mut) = state.config_screen.as_mut() {
+                        cs_mut.enum_picker = None;
+                        cs_mut.scrollbar_dragging = false;
+                    }
+                }
+                ConfigHit::ScrollbarThumb => {
+                    if !right_click {
+                        let thumb_y = layout
+                            .enum_picker
+                            .as_ref()
+                            .and_then(|ep| ep.scrollbar_thumb)
+                            .or(layout.scrollbar_thumb)
+                            .map_or(my, |r| r[1]);
+                        if let Some(cs_mut) = state.config_screen.as_mut() {
+                            cs_mut.scrollbar_dragging = true;
+                            cs_mut.scrollbar_drag_offset = my - thumb_y;
+                        }
+                    }
+                }
+                ConfigHit::ScrollbarTrack => {
+                    if !right_click {
+                        let thumb_h = layout
+                            .enum_picker
+                            .as_ref()
+                            .and_then(|ep| ep.scrollbar_thumb)
+                            .or(layout.scrollbar_thumb)
+                            .map_or(32.0, |r| r[3]);
+                        if let Some(cs_mut) = state.config_screen.as_mut() {
+                            cs_mut.scrollbar_dragging = true;
+                            cs_mut.scrollbar_drag_offset = thumb_h / 2.0;
+                            cs_mut.update_scrollbar_drag(&layout, my);
+                        }
+                    }
+                }
                 ConfigHit::SearchBox => {
                     if right_click {
                         if let Some(cs_mut) = state.config_screen.as_mut() {
@@ -1225,24 +1430,21 @@ impl Hooks for Emi {
                         }
                     }
                 }
-                ConfigHit::Tab(t) => {
-                    if let Some(cs_mut) = state.config_screen.as_mut() {
-                        cs_mut.active_tab = t;
-                        cs_mut.scroll = 0.0;
-                    }
-                }
                 ConfigHit::Jump(id) => {
+                    play_click_sound(host);
                     let target_scroll = jump_scroll_offset(&state.config, &cs, id).clamp(0.0, layout.max_scroll);
                     if let Some(cs_mut) = state.config_screen.as_mut() {
                         cs_mut.scroll = target_scroll;
                     }
                 }
                 ConfigHit::GroupToggle(id) => {
+                    play_click_sound(host);
                     if let Some(cs_mut) = state.config_screen.as_mut() {
                         cs_mut.toggle_group(id);
                     }
                 }
                 ConfigHit::Presets => {
+                    play_click_sound(host);
                     if let Some(cs_mut) = state.config_screen.as_mut() {
                         cs_mut.presets_open = true;
                         cs_mut.search_focused = false;
@@ -1251,36 +1453,49 @@ impl Hooks for Emi {
                     }
                 }
                 ConfigHit::GlobalToggle => {
+                    play_click_sound(host);
+                    state.pending.push(PendingAction::SaveConfig);
+                }
+                ConfigHit::OpenEnum(target) => {
+                    play_click_sound(host);
+                    let picker = build_enum_picker(&state.config, target);
+                    if let Some(cs_mut) = state.config_screen.as_mut() {
+                        cs_mut.enum_picker = Some(picker);
+                        cs_mut.scrollbar_dragging = false;
+                    }
+                }
+                ConfigHit::IntText(field, sub) => {
+                    let cur_val = get_int_value(&state.config, field, sub).unwrap_or(0);
+                    if let Some(cs_mut) = state.config_screen.as_mut() {
+                        cs_mut.focused_int = Some((field, sub));
+                        cs_mut.focused_int_text = cur_val.to_string();
+                    }
+                }
+                ConfigHit::IntUp(field, sub) | ConfigHit::IntDown(field, sub) => {
+                    play_click_sound(host);
+                    let mag = if shift {
+                        10
+                    } else if ctrl {
+                        5
+                    } else {
+                        1
+                    };
+                    let delta = if matches!(hit, ConfigHit::IntUp(_, _)) { mag } else { -mag };
+                    mutate_config_field(&mut state.config, field, ConfigMutation::StepInt { sub, delta });
+                    state.pending.push(PendingAction::SaveConfig);
+                }
+                ConfigHit::BindClear(field) => {
+                    play_click_sound(host);
+                    mutate_config_field(&mut state.config, field, ConfigMutation::ClearBind);
                     state.pending.push(PendingAction::SaveConfig);
                 }
                 ConfigHit::Primary(field) => {
-                    let is_bind = matches!(
-                        field,
-                        ConfigField::BindToggleVisibility
-                            | ConfigField::BindFocusSearch
-                            | ConfigField::BindClearSearch
-                            | ConfigField::BindDisplayAllRecipes
-                            | ConfigField::BindViewRecipes
-                            | ConfigField::BindViewUses
-                            | ConfigField::BindFavorite
-                            | ConfigField::BindDefaultStack
-                            | ConfigField::BindViewTree
-                            | ConfigField::BindViewStackTree
-                            | ConfigField::BindBack
-                            | ConfigField::BindForward
-                            | ConfigField::BindCopyId
-                            | ConfigField::BindHideStack
-                            | ConfigField::BindHideStackById
-                    );
-                    if is_bind {
+                    play_click_sound(host);
+                    if is_bind_field(field) {
                         if let Some(cs_mut) = state.config_screen.as_mut() {
                             if right_click {
                                 cs_mut.listening_bind = None;
-                                mutate_config_field(
-                                    &mut state.config,
-                                    field,
-                                    ConfigMutation::SetBind(KeyBind::unbound()),
-                                );
+                                mutate_config_field(&mut state.config, field, ConfigMutation::ClearBind);
                                 state.pending.push(PendingAction::SaveConfig);
                             } else {
                                 cs_mut.listening_bind = Some(field);
@@ -1297,50 +1512,24 @@ impl Hooks for Emi {
                         }
                     }
                 }
-                ConfigHit::Minus(field) | ConfigHit::Plus(field) => {
-                    let step = layout
-                        .rows
-                        .iter()
-                        .find(|r| r.field == field)
-                        .and_then(|r| match r.control {
-                            emi_core::config_screen::ConfigControlKind::IntStepper { step, .. } => Some(step as i32),
-                            _ => None,
-                        })
-                        .unwrap_or(1);
-                    let mult = if shift { 5 } else { 1 };
-                    let delta = if matches!(hit, ConfigHit::Minus(_)) { -step * mult } else { step * mult };
-                    mutate_config_field(&mut state.config, field, ConfigMutation::StepInt(delta));
-                    state.pending.push(PendingAction::SaveConfig);
-                }
-                ConfigHit::Reset(field) => {
-                    let reload = mutate_config_field(&mut state.config, field, ConfigMutation::Reset);
-                    state.refilter();
-                    state.pending.push(PendingAction::SaveConfig);
-                    state.pending.push(PendingAction::SyncLegacySettings);
-                    if reload {
-                        state.pending.push(PendingAction::ReloadIndex);
-                    }
-                }
                 ConfigHit::Revert => {
-                    if let Some(backup) = state.config_screen.as_ref().map(|c| c.backup.clone()) {
-                        state.config = backup;
-                        state.refilter();
-                        state.pending.push(PendingAction::SaveConfig);
-                        state.pending.push(PendingAction::SyncLegacySettings);
-                        state.pending.push(PendingAction::ReloadIndex);
+                    if layout.change_count > 0 {
+                        play_click_sound(host);
+                        if let Some(backup) = state.config_screen.as_ref().map(|c| c.backup.clone()) {
+                            state.config = backup;
+                            state.refilter();
+                            state.pending.push(PendingAction::SaveConfig);
+                            state.pending.push(PendingAction::SyncLegacySettings);
+                            state.pending.push(PendingAction::ReloadIndex);
+                        }
                     }
-                }
-                ConfigHit::Defaults => {
-                    state.config = EmiConfig::default();
-                    state.refilter();
-                    state.pending.push(PendingAction::SaveConfig);
-                    state.pending.push(PendingAction::SyncLegacySettings);
-                    state.pending.push(PendingAction::ReloadIndex);
                 }
                 ConfigHit::Done => {
+                    play_click_sound(host);
                     if cs.presets_open {
                         if let Some(cs_mut) = state.config_screen.as_mut() {
                             cs_mut.presets_open = false;
+                            cs_mut.scrollbar_dragging = false;
                         }
                     } else {
                         state.config_screen = None;
@@ -1364,10 +1553,12 @@ impl Hooks for Emi {
             };
             match hit_test_sidebar_manager(&sb_layout, mx, my) {
                 SidebarHit::ConfigButton => {
+                    play_click_sound(host);
                     state.open_config_screen();
                     return Flow::Cancel;
                 }
                 SidebarHit::TreeButton => {
+                    play_click_sound(host);
                     state.open_active_tree();
                     return Flow::Cancel;
                 }
@@ -1387,19 +1578,26 @@ impl Hooks for Emi {
                 }
                 SidebarHit::PrevPage(side) => {
                     if let Some(p) = sb_layout.panel(side) {
-                        state.sidebar_state.side_mut(side).page = wrap_index(p.page as isize - 1, p.page_count);
+                        if p.page_count > 1 {
+                            play_click_sound(host);
+                            state.sidebar_state.side_mut(side).page = wrap_index(p.page as isize - 1, p.page_count);
+                        }
                     }
                     state.search_focused = false;
                     return Flow::Cancel;
                 }
                 SidebarHit::NextPage(side) => {
                     if let Some(p) = sb_layout.panel(side) {
-                        state.sidebar_state.side_mut(side).page = wrap_index(p.page as isize + 1, p.page_count);
+                        if p.page_count > 1 {
+                            play_click_sound(host);
+                            state.sidebar_state.side_mut(side).page = wrap_index(p.page as isize + 1, p.page_count);
+                        }
                     }
                     state.search_focused = false;
                     return Flow::Cancel;
                 }
                 SidebarHit::CycleType(side) => {
+                    play_click_sound(host);
                     let sb_cfg = state.config.sidebar(side).clone();
                     let delta = if shift || right_click { -1 } else { 1 };
                     state.sidebar_state.side_mut(side).cycle_type(&sb_cfg, delta);
@@ -1409,6 +1607,7 @@ impl Hooks for Emi {
                 SidebarHit::Slot { kind, index, .. } => {
                     state.search_focused = false;
                     if kind == SidebarType::Chess {
+                        play_click_sound(host);
                         if right_click {
                             state.chess.reset();
                         } else {
@@ -1429,7 +1628,8 @@ impl Hooks for Emi {
                             if !right_click {
                                 if let Some(rec_id) = &s.recipe_id {
                                     if let Some(rec) = state.index.get_by_id(rec_id).cloned() {
-                                        state.trigger_fill_recipe(host, &rec, shift);
+                                        play_click_sound(host);
+                                        state.trigger_fill_recipe(host, &rec, shift, ctrl);
                                         return Flow::Cancel;
                                     }
                                 }
@@ -1439,12 +1639,26 @@ impl Hooks for Emi {
                         return Flow::Cancel;
                     }
 
-                    // Craftables click fills/crafts on left click, opens recipes on right click
+                    // Craftables click fills/crafts on left click (with miscraft prevention!), opens recipes on right click
                     if kind == SidebarType::Craftables {
-                        if let Some((entry, rec_id)) = state.craftables.get(index).cloned() {
+                        let target_pair = if state.config.miscraft_prevention {
+                            state
+                                .locked_craftable
+                                .as_ref()
+                                .filter(|(lk, li, _, _)| *lk == kind && *li == index)
+                                .map(|(_, _, e, rid)| (e.clone(), rid.clone()))
+                                .or_else(|| state.craftables.get(index).cloned())
+                        } else {
+                            state.craftables.get(index).cloned()
+                        };
+                        if let Some((entry, rec_id)) = target_pair {
                             if !right_click {
                                 if let Some(rec) = state.index.get_by_id(&rec_id).cloned() {
-                                    state.trigger_fill_recipe(host, &rec, shift);
+                                    play_click_sound(host);
+                                    if state.config.miscraft_prevention {
+                                        state.locked_craftable = Some((kind, index, entry.clone(), rec_id.clone()));
+                                    }
+                                    state.trigger_fill_recipe(host, &rec, shift, ctrl);
                                     return Flow::Cancel;
                                 }
                             }
@@ -1453,15 +1667,17 @@ impl Hooks for Emi {
                         return Flow::Cancel;
                     }
 
-                    let entry = state.sidebar_data().entry_at(kind, index);
+                    let entry = state.sidebar_data(host).entry_at(kind, index);
                     if let Some(entry) = entry {
                         // Index edit mode: Ctrl+Click hides stack, Ctrl+Shift+Click hides all variants of item id.
                         if kind == SidebarType::Index && state.config.edit_mode && ctrl && !right_click {
+                            play_click_sound(host);
                             state.toggle_hidden(entry.identity(), shift);
                             return Flow::Cancel;
                         }
                         let is_creative = host.local_player().and_then(|p| p.is_creative(host)).unwrap_or(false);
                         if state.config.cheat_mode.is_active(is_creative) {
+                            play_click_sound(host);
                             state.pending.push(PendingAction::Give { entry, full: !right_click });
                         } else {
                             state.open_recipes(&entry, right_click);
@@ -1500,24 +1716,28 @@ impl Hooks for Emi {
 
         match target {
             HitTarget::TabPrev => {
+                play_click_sound(host);
                 if let Some(cur) = state.history.current_mut() {
                     cur.step_tab_page(-1);
                 }
                 Flow::Cancel
             }
             HitTarget::TabNext => {
+                play_click_sound(host);
                 if let Some(cur) = state.history.current_mut() {
                     cur.step_tab_page(1);
                 }
                 Flow::Cancel
             }
             HitTarget::Tab(idx) => {
+                play_click_sound(host);
                 if let Some(cur) = state.history.current_mut() {
                     cur.set_tab(idx as isize);
                 }
                 Flow::Cancel
             }
             HitTarget::CategoryPrev => {
+                play_click_sound(host);
                 if let Some(cur) = state.history.current_mut() {
                     if let RecipeScreenState::Recipes { tab, .. } = cur {
                         let next = *tab as isize - 1;
@@ -1527,6 +1747,7 @@ impl Hooks for Emi {
                 Flow::Cancel
             }
             HitTarget::CategoryNext => {
+                play_click_sound(host);
                 if let Some(cur) = state.history.current_mut() {
                     if let RecipeScreenState::Recipes { tab, .. } = cur {
                         let next = *tab as isize + 1;
@@ -1537,17 +1758,20 @@ impl Hooks for Emi {
             }
             HitTarget::CategoryHeader => {
                 if !right_click && !layout.resolving {
+                    play_click_sound(host);
                     state.open_all_recipes();
                 }
                 Flow::Cancel
             }
             HitTarget::PagePrev => {
+                play_click_sound(host);
                 if let Some(cur) = state.history.current_mut() {
                     cur.step_page(-1, layout.page_count);
                 }
                 Flow::Cancel
             }
             HitTarget::PageNext => {
+                play_click_sound(host);
                 if let Some(cur) = state.history.current_mut() {
                     cur.step_page(1, layout.page_count);
                 }
@@ -1561,10 +1785,28 @@ impl Hooks for Emi {
                 }
                 Flow::Cancel
             }
-            HitTarget::RecipeSlot { stacks, .. } => {
+            HitTarget::RecipeSlot { recipe_index, is_output, stacks, .. } => {
+                // `default_stack` bind (default Ctrl+LeftClick on output slot): set/unset default recipe
+                if is_output && ctrl && !right_click {
+                    let recipe = state
+                        .history
+                        .current()
+                        .and_then(|cur| cur.active_tab())
+                        .and_then(|tab| tab.recipes.get(recipe_index))
+                        .cloned();
+                    if let Some(rec) = recipe {
+                        if rec.supports_tree {
+                            play_click_sound(host);
+                            state.defaults.toggle(&rec);
+                            state.pending.push(PendingAction::SaveDefaults);
+                            return Flow::Cancel;
+                        }
+                    }
+                }
                 if let Some(entry) = ui::cycling_stack(&stacks, cycle).cloned() {
                     let is_creative = host.local_player().and_then(|p| p.is_creative(host)).unwrap_or(false);
                     if state.config.cheat_mode.is_active(is_creative) && shift {
+                        play_click_sound(host);
                         state.pending.push(PendingAction::Give { entry, full: !right_click });
                     } else {
                         state.open_recipes(&entry, right_click);
@@ -1585,7 +1827,8 @@ impl Hooks for Emi {
                         .and_then(|tab| tab.recipes.get(recipe_index))
                         .cloned();
                     if let Some(rec) = chosen_recipe {
-                        state.trigger_fill_recipe(host, &rec, shift);
+                        play_click_sound(host);
+                        state.trigger_fill_recipe(host, &rec, shift, ctrl);
                     }
                 }
                 Flow::Cancel
@@ -1598,6 +1841,7 @@ impl Hooks for Emi {
                     .and_then(|tab| tab.recipes.get(recipe_index))
                     .cloned();
                 if let Some(rec) = recipe {
+                    play_click_sound(host);
                     state.open_bom(rec);
                 }
                 Flow::Cancel
@@ -1610,12 +1854,19 @@ impl Hooks for Emi {
                     .and_then(|tab| tab.recipes.get(recipe_index))
                     .cloned();
                 if let Some(rec) = recipe {
+                    play_click_sound(host);
                     state.defaults.toggle(&rec);
                     state.pending.push(PendingAction::SaveDefaults);
                 }
                 Flow::Cancel
             }
+            HitTarget::ScreenshotButton { .. } => {
+                play_click_sound(host);
+                state.pending.push(PendingAction::TakeScreenshot);
+                Flow::Cancel
+            }
             HitTarget::ResolveButton { recipe_index } => {
+                play_click_sound(host);
                 let (resolve_target, chosen) = match state.history.current() {
                     Some(RecipeScreenState::Recipes { tabs, tab, resolve_target, .. }) => {
                         (resolve_target.clone(), tabs.get(*tab).and_then(|t| t.recipes.get(recipe_index)).cloned())
@@ -1637,6 +1888,7 @@ impl Hooks for Emi {
                 Flow::Cancel
             }
             HitTarget::ResolveRawButton => {
+                play_click_sound(host);
                 let resolve_target = match state.history.current() {
                     Some(RecipeScreenState::Recipes { resolve_target, .. }) => resolve_target.clone(),
                     _ => None,
@@ -1652,10 +1904,12 @@ impl Hooks for Emi {
                 Flow::Cancel
             }
             HitTarget::BomBack => {
+                play_click_sound(host);
                 state.history.back();
                 Flow::Cancel
             }
             HitTarget::BomResetResolutions => {
+                play_click_sound(host);
                 if let Some(RecipeScreenState::Bom { resolutions, .. }) = state.history.current_mut() {
                     *resolutions = Default::default();
                 }
@@ -1665,12 +1919,14 @@ impl Hooks for Emi {
                 Flow::Cancel
             }
             HitTarget::BomCraftingMode => {
+                play_click_sound(host);
                 state.bom_crafting_mode = !state.bom_crafting_mode;
                 state.sync_active_tree_from_history();
                 state.refresh_live_inventory_views(host);
                 Flow::Cancel
             }
             HitTarget::BomBatchDelta(delta) => {
+                play_click_sound(host);
                 if ctrl {
                     if let Some(RecipeScreenState::Bom { batches, .. }) = state.history.current_mut() {
                         *batches = if delta > 0 { (*batches * 2).min(64) } else { (*batches / 2).max(1) };
@@ -1685,6 +1941,7 @@ impl Hooks for Emi {
                 Flow::Cancel
             }
             HitTarget::BomIdealBatch => {
+                play_click_sound(host);
                 if let Some(bom) = &layout.bom {
                     let ideal = bom.ideal_batch;
                     if let Some(cur) = state.history.current_mut() {
@@ -1695,6 +1952,7 @@ impl Hooks for Emi {
                 Flow::Cancel
             }
             HitTarget::BomTreeNode(idx) => {
+                play_click_sound(host);
                 let node = layout.bom.as_ref().and_then(|b| b.tree_nodes.get(idx)).cloned();
                 if let Some(node) = node {
                     if right_click {
@@ -1766,6 +2024,21 @@ impl Hooks for Emi {
             return Flow::Continue;
         };
         state.last_mouse = event.screen.mouse;
+        if let Some(cs_snap) = state.config_screen.clone() {
+            if cs_snap.scrollbar_dragging {
+                let layout = compute_config_screen_layout(
+                    &state.config,
+                    &cs_snap,
+                    state.last_screen_size[0],
+                    state.last_screen_size[1],
+                );
+                if let Some(cs_mut) = state.config_screen.as_mut() {
+                    cs_mut.update_scrollbar_drag(&layout, event.screen.mouse[1]);
+                }
+                return Flow::Cancel;
+            }
+            return Flow::Cancel;
+        }
         if state.bom_dragging && matches!(state.history.current(), Some(RecipeScreenState::Bom { .. })) {
             state.bom_pan[0] = (state.bom_pan[0] + event.delta[0] as f32).clamp(-240.0, 240.0);
             state.bom_pan[1] = (state.bom_pan[1] + event.delta[1] as f32).clamp(-160.0, 160.0);
@@ -1789,6 +2062,12 @@ impl Hooks for Emi {
         let Ok(mut state) = self.state.try_lock() else {
             return Flow::Continue;
         };
+        if let Some(cs_mut) = state.config_screen.as_mut() {
+            if cs_mut.scrollbar_dragging {
+                cs_mut.scrollbar_dragging = false;
+                return Flow::Cancel;
+            }
+        }
         if state.bom_dragging {
             state.bom_dragging = false;
             return Flow::Cancel;
@@ -1827,16 +2106,14 @@ impl Hooks for Emi {
             return Flow::Continue;
         };
 
-        // Config screen scrolling
+        // Config screen / ConfigEnumScreen / Presets scrolling
         if let Some(cs) = state.config_screen.clone() {
             let layout =
                 compute_config_screen_layout(&state.config, &cs, state.last_screen_size[0], state.last_screen_size[1]);
+            let max_s = layout.enum_picker.as_ref().map_or(layout.max_scroll, |ep| ep.max_scroll);
             if let Some(cs_mut) = state.config_screen.as_mut() {
-                if cs_mut.presets_open {
-                    cs_mut.presets_scroll = (cs_mut.presets_scroll + delta as f32 * 22.0).clamp(0.0, layout.max_scroll);
-                } else {
-                    cs_mut.scroll = (cs_mut.scroll + delta as f32 * 22.0).clamp(0.0, layout.max_scroll);
-                }
+                let s = cs_mut.active_scroll_mut();
+                *s = (*s + delta as f32 * 22.0).clamp(0.0, max_s);
             }
             return Flow::Cancel;
         }
@@ -1927,10 +2204,31 @@ impl Hooks for Emi {
         let Ok(mut state) = self.state.try_lock() else {
             return Flow::Continue;
         };
-        if let Some(cs) = state.config_screen.as_mut() {
-            if cs.search_focused && !cs.is_listening() && !event.c.is_control() && cs.search.chars().count() < 50 {
-                cs.search.push(event.c);
-                cs.scroll = 0.0;
+        if state.config_screen.is_some() {
+            let mut commit_int: Option<(ConfigField, usize, i32)> = None;
+            if let Some(cs) = state.config_screen.as_mut() {
+                if let Some((f, sub)) = cs.focused_int {
+                    let ch = event.c;
+                    if (ch.is_ascii_digit() || (ch == '-' && cs.focused_int_text.is_empty()))
+                        && cs.focused_int_text.len() < 8
+                    {
+                        cs.focused_int_text.push(ch);
+                        if let Ok(v) = cs.focused_int_text.parse::<i32>() {
+                            commit_int = Some((f, sub, v));
+                        }
+                    }
+                } else if cs.search_focused
+                    && !cs.is_listening()
+                    && !event.c.is_control()
+                    && cs.search.chars().count() < 50
+                {
+                    cs.search.push(event.c);
+                    cs.scroll = 0.0;
+                }
+            }
+            if let Some((f, sub, value)) = commit_int {
+                mutate_config_field(&mut state.config, f, ConfigMutation::SetInt { sub, value });
+                state.pending.push(PendingAction::SaveConfig);
             }
             return Flow::Cancel;
         }
@@ -1959,7 +2257,7 @@ impl Hooks for Emi {
         };
         let [mx, my] = state.last_mouse;
 
-        // 0. EMI Config Screen overlay key handling (keybind capture, search edit, Esc to close)
+        // 0. EMI Config Screen / ConfigEnumScreen / Presets Screen key handling
         if state.config_screen.is_some() {
             if let Some(listening_field) = state.config_screen.as_ref().and_then(|c| c.listening_bind) {
                 if !is_modifier_key(event.key) {
@@ -1975,6 +2273,41 @@ impl Hooks for Emi {
                     state.pending.push(PendingAction::SaveConfig);
                 }
                 return Flow::Cancel;
+            }
+            if let Some((f, sub)) = state.config_screen.as_ref().and_then(|c| c.focused_int) {
+                match event.key {
+                    "key.keyboard.escape" | "key.keyboard.enter" | "key.keyboard.kp.enter" => {
+                        let parsed =
+                            state.config_screen.as_ref().and_then(|c| c.focused_int_text.trim().parse::<i32>().ok());
+                        if let Some(value) = parsed {
+                            mutate_config_field(&mut state.config, f, ConfigMutation::SetInt { sub, value });
+                            state.pending.push(PendingAction::SaveConfig);
+                        }
+                        if let Some(cs) = state.config_screen.as_mut() {
+                            cs.focused_int = None;
+                            cs.focused_int_text.clear();
+                        }
+                        return Flow::Cancel;
+                    }
+                    "key.keyboard.backspace" => {
+                        let parsed = if let Some(cs) = state.config_screen.as_mut() {
+                            cs.focused_int_text.pop();
+                            if cs.focused_int_text.is_empty() {
+                                Some(0)
+                            } else {
+                                cs.focused_int_text.parse::<i32>().ok()
+                            }
+                        } else {
+                            None
+                        };
+                        if let Some(value) = parsed {
+                            mutate_config_field(&mut state.config, f, ConfigMutation::SetInt { sub, value });
+                            state.pending.push(PendingAction::SaveConfig);
+                        }
+                        return Flow::Cancel;
+                    }
+                    _ => return Flow::Cancel,
+                }
             }
             if state.config_screen.as_ref().is_some_and(|c| c.search_focused) {
                 match event.key {
@@ -1995,10 +2328,17 @@ impl Hooks for Emi {
                 }
             }
             if event.key == "key.keyboard.escape" || event.key == "key.keyboard.e" {
+                let in_enum = state.config_screen.as_ref().is_some_and(|c| c.enum_picker.is_some());
                 let in_presets = state.config_screen.as_ref().is_some_and(|c| c.presets_open);
-                if in_presets {
+                if in_enum {
+                    if let Some(cs) = state.config_screen.as_mut() {
+                        cs.enum_picker = None;
+                        cs.scrollbar_dragging = false;
+                    }
+                } else if in_presets {
                     if let Some(cs) = state.config_screen.as_mut() {
                         cs.presets_open = false;
+                        cs.scrollbar_dragging = false;
                     }
                 } else {
                     state.config_screen = None;
@@ -2013,6 +2353,11 @@ impl Hooks for Emi {
         if state.config.binds.toggle_visibility.matches(event.key, mods) {
             state.config.enabled = !state.config.enabled;
             state.search_focused = false;
+            if !state.config.enabled {
+                state.disabled_toast_start = Some(state.tick_counter);
+            } else {
+                state.disabled_toast_start = None;
+            }
             state.pending.push(PendingAction::SaveConfig);
             return Flow::Cancel;
         }
@@ -2112,13 +2457,15 @@ impl Hooks for Emi {
         let is_back = state.matches_bind_or_control(host, Some(KEY_BACK), &state.config.binds.back, event.key, mods);
         let is_forward = state.config.binds.forward.matches(event.key, mods);
         let is_stack_tree = state.config.binds.view_stack_tree.matches(event.key, mods);
+        let is_copy_id = state.config.binds.copy_id.matches(event.key, mods);
+        let is_default_stack = state.config.binds.default_stack.matches(event.key, mods);
         let is_hide = state.config.edit_mode && state.config.binds.hide_stack.matches(event.key, mods);
         let is_hide_id = state.config.edit_mode && state.config.binds.hide_stack_by_id.matches(event.key, mods);
 
         // 1. Keybinds while hovering any EMI sidebar slot
         if state.config.enabled
             && !state.is_bom_open()
-            && (is_recipes || is_uses || is_fav || is_stack_tree || is_hide || is_hide_id)
+            && (is_recipes || is_uses || is_fav || is_stack_tree || is_copy_id || is_hide || is_hide_id)
         {
             let sb_layout = if state.is_recipe_screen_open() {
                 state
@@ -2129,8 +2476,11 @@ impl Hooks for Emi {
                 state.current_sidebar_layout()
             };
             if let SidebarHit::Slot { kind, index, .. } = hit_test_sidebar_manager(&sb_layout, mx, my) {
-                if let Some(entry) = state.sidebar_data().entry_at(kind, index) {
-                    if is_hide || is_hide_id {
+                if let Some(entry) = state.sidebar_data(host).entry_at(kind, index) {
+                    if is_copy_id {
+                        let _ = host.set_clipboard_text(&entry.id);
+                        play_click_sound(host);
+                    } else if is_hide || is_hide_id {
                         state.toggle_hidden(entry.identity(), is_hide_id);
                     } else if is_fav {
                         state.toggle_favorite(entry.identity());
@@ -2148,7 +2498,7 @@ impl Hooks for Emi {
 
         // 2. When Recipe Screen is NOT open: full component-aware hovered item lookup via `host.screen_hovered_stack()`!
         if !state.history.is_open() {
-            if is_recipes || is_uses || is_fav || is_stack_tree {
+            if is_recipes || is_uses || is_fav || is_stack_tree || is_copy_id {
                 let hovered_entry = host
                     .screen_hovered_stack()
                     .and_then(|stack| recipes::stack_to_item_entry(host, &state.ids, &stack))
@@ -2156,7 +2506,10 @@ impl Hooks for Emi {
                         host.screen_hovered_item().and_then(|k| state.ids.get(&k).cloned()).map(ItemEntry::plain)
                     });
                 if let Some(entry) = hovered_entry {
-                    if is_fav {
+                    if is_copy_id {
+                        let _ = host.set_clipboard_text(&entry.id);
+                        play_click_sound(host);
+                    } else if is_fav {
                         state.toggle_favorite(entry.identity());
                     } else if is_stack_tree {
                         if let Some(rec) = state.index.tree_recipes_producing(&entry).first().copied().cloned() {
@@ -2203,12 +2556,40 @@ impl Hooks for Emi {
             return Flow::Cancel;
         }
 
-        if is_recipes || is_uses || is_fav || is_stack_tree {
+        if is_recipes || is_uses || is_fav || is_stack_tree || is_copy_id || is_default_stack {
             if let Some(layout) = state.current_layout(host) {
                 let cycle = state.cycle_tick();
                 match hit_test(&layout, mx, my) {
                     HitTarget::FluidSlot(fluid) if !is_fav => {
-                        state.open_fluid_recipes(&fluid.id, is_uses);
+                        if is_copy_id {
+                            let _ = host.set_clipboard_text(&fluid.id);
+                            play_click_sound(host);
+                        } else {
+                            state.open_fluid_recipes(&fluid.id, is_uses);
+                        }
+                    }
+                    HitTarget::RecipeSlot { recipe_index, is_output, stacks, .. } if is_copy_id || is_default_stack => {
+                        let rec = state
+                            .history
+                            .current()
+                            .and_then(|cur| cur.active_tab())
+                            .and_then(|tab| tab.recipes.get(recipe_index))
+                            .cloned();
+                        if is_copy_id {
+                            if let Some(r) = rec.filter(|r| !r.id.is_empty()) {
+                                let _ = host.set_clipboard_text(&r.id);
+                                play_click_sound(host);
+                            } else if let Some(entry) = ui::cycling_stack(&stacks, cycle) {
+                                let _ = host.set_clipboard_text(&entry.id);
+                                play_click_sound(host);
+                            }
+                        } else if is_default_stack && is_output {
+                            if let Some(r) = rec.filter(|r| r.supports_tree) {
+                                play_click_sound(host);
+                                state.defaults.toggle(&r);
+                                state.pending.push(PendingAction::SaveDefaults);
+                            }
+                        }
                     }
                     other => {
                         let hovered_entry = match other {
@@ -2221,7 +2602,10 @@ impl Hooks for Emi {
                             _ => None,
                         };
                         if let Some(entry) = hovered_entry {
-                            if is_fav {
+                            if is_copy_id {
+                                let _ = host.set_clipboard_text(&entry.id);
+                                play_click_sound(host);
+                            } else if is_fav {
                                 state.toggle_favorite(entry.identity());
                             } else if is_stack_tree {
                                 if let Some(rec) = state.index.tree_recipes_producing(&entry).first().copied().cloned()
@@ -2248,6 +2632,7 @@ impl Hooks for Emi {
             state.search_focused = false;
             state.bom_dragging = false;
             state.drag_fav_from = None;
+            state.locked_craftable = None;
             state.last_own_exclusions.clear();
         }
     }

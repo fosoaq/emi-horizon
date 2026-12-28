@@ -9,7 +9,7 @@ use emi_core::bom::{
     BomReport, CraftState, DefaultRecipes, SyntheticFavorite, can_craft_recipe, compute_cost_per_batch, missing_slots,
 };
 use emi_core::chess::{ChessBoard, PieceKind, Side};
-use emi_core::config::{EmiConfig, FluidUnit, HelpLevel, SidebarTheme, SidebarType};
+use emi_core::config::{EmiConfig, FluidUnit, HelpLevel, InventoryHighlightStyle, SidebarTheme, SidebarType};
 use emi_core::layout::{
     BomLayout, DecorationLayout, HitTarget, RecipeBlockLayout, RecipeScreenState, ScreenLayout, SlotLayout,
     TreeNodeLayout, hit_test, rect_contains,
@@ -17,7 +17,7 @@ use emi_core::layout::{
 use emi_core::model::{FluidEntry, ItemEntry, StackKey, format_mod_name};
 use emi_core::recipes::RecipeIndex;
 use emi_core::sidebar::{SidebarHit, SidebarManagerLayout, SidebarPanelLayout, hit_test_sidebar_manager};
-use mod_api::{ClientHost, DrawContext, ItemKey, ItemStack, Text};
+use mod_api::{ClientHost, DrawContext, ItemKey, ItemResource, ItemStack, Text, TooltipElement};
 
 use crate::recipes::{display_name, resolve_item_stack};
 use crate::tr;
@@ -50,6 +50,8 @@ pub struct SidebarData<'a> {
     pub search_focused: bool,
     pub search_highlight: bool,
     pub drag_fav_from: Option<usize>,
+    pub locked_craftable: Option<(SidebarType, usize, ItemEntry)>,
+    pub cursor_held: bool,
     pub tick: u64,
 }
 
@@ -364,9 +366,9 @@ pub(crate) fn draw_rect_outline(draw: &mut dyn DrawContext, [x, y, w, h]: [f32; 
 }
 
 /// Exact EMI page text formatting (`EmiRenderHelper.getPageText`):
-/// tries `"Page X / Y"`, falls back to `"X / Y"`, then `"X"`, then `""`.
+/// tries `"Page X of Y"`, falls back to `"X / Y"`, then `"X"`, then `""`.
 fn page_text_for_width(draw: &dyn DrawContext, page: usize, total: usize, max_w: f32) -> String {
-    let full = format!("Page {page} / {total}");
+    let full = format!("Page {page} of {total}");
     if draw.text_width(&full) <= max_w {
         return full;
     }
@@ -382,18 +384,21 @@ fn page_text_for_width(draw: &dyn DrawContext, page: usize, total: usize, max_w:
 }
 
 /// Draw inventory slot overlays (`EmiScreenManager.renderSlotOverlays`):
-/// - Search highlight (`EmiSearchWidget.highlight`): dims non-matching slots.
+/// - Search highlight (`EmiSearchWidget.highlight`): Dim, Outline, or None.
 /// - Craft-from-Tree container highlight (`BoM.craftingMode`): highlights needed items in open chests.
+#[allow(clippy::too_many_arguments)]
 pub fn draw_inventory_overlays(
     host: &dyn ClientHost,
     draw: &mut dyn DrawContext,
     ids: &HashMap<ItemKey, String>,
     search_highlight: bool,
+    highlight_style: InventoryHighlightStyle,
     matched_keys: &HashSet<StackKey>,
     crafting_mode_needs: &HashSet<StackKey>,
     screen_id: &str,
 ) {
-    if !search_highlight && crafting_mode_needs.is_empty() {
+    let active_search = search_highlight && highlight_style != InventoryHighlightStyle::None;
+    if !active_search && crafting_mode_needs.is_empty() {
         return;
     }
     let Some(menu) = host.screen_menu() else {
@@ -402,15 +407,17 @@ pub fn draw_inventory_overlays(
     let is_container = host.current_screen().and_then(|s| s.menu).is_some();
 
     if screen_id == "creative" {
-        if search_highlight {
+        if active_search {
             if let Some(cells) = menu.creative_catalog(host) {
                 for (rect, stack) in cells {
                     let matches = stack.as_ref().is_some_and(|st| {
                         crate::recipes::stack_to_item_entry(host, ids, st)
                             .is_some_and(|e| matched_keys.contains(&e.identity()))
                     });
-                    if !matches {
-                        draw.fill(rect, 0x77000000);
+                    match highlight_style {
+                        InventoryHighlightStyle::Dim if !matches => draw.fill(rect, 0x77000000),
+                        InventoryHighlightStyle::Outline if matches => draw_rect_outline(draw, rect, 0xFFFFFF00),
+                        _ => {}
                     }
                 }
             }
@@ -425,10 +432,12 @@ pub fn draw_inventory_overlays(
         let Some(rect) = maybe_box else { continue };
         let entry = menu.slot(host, idx).flatten().and_then(|st| crate::recipes::stack_to_item_entry(host, ids, &st));
 
-        if search_highlight {
+        if active_search {
             let hit = entry.as_ref().is_some_and(|e| matched_keys.contains(&e.identity()));
-            if !hit {
-                draw.fill(rect, 0x77000000);
+            match highlight_style {
+                InventoryHighlightStyle::Dim if !hit => draw.fill(rect, 0x77000000),
+                InventoryHighlightStyle::Outline if hit => draw_rect_outline(draw, rect, 0xFFFFFF00),
+                _ => {}
             }
         }
         if is_container && !crafting_mode_needs.is_empty() {
@@ -439,6 +448,33 @@ pub fn draw_inventory_overlays(
             }
         }
     }
+}
+
+/// Exact port of `DisabledToast.java` (`160x32` vanilla `toast/advancement` slide-in for 8 seconds).
+pub fn draw_disabled_toast(host: &dyn ClientHost, draw: &mut dyn DrawContext, cfg: &EmiConfig, elapsed_ticks: u64) {
+    if elapsed_ticks >= 160 {
+        return;
+    }
+    let [sw, _] = draw.size();
+    let w = 160.0_f32;
+    let h = 32.0_f32;
+    let slide = if elapsed_ticks < 6 {
+        (elapsed_ticks as f32 / 6.0).clamp(0.0, 1.0)
+    } else if elapsed_ticks > 154 {
+        ((160 - elapsed_ticks) as f32 / 6.0).clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    let x = (sw - w * slide).floor();
+    let y = 0.0;
+    if !draw.sprite("gui/sprites/toast/advancement", [0.0, 0.0, w, h], [x, y, w, h], None) {
+        draw.fill([x, y, w, h], 0xEE202020);
+        draw_rect_outline(draw, [x, y, w, h], 0xFF888888);
+    }
+    let title = tr(host, "disabled", "EMI disabled! Toggle with");
+    draw_centered_clipped(draw, &title, x + w / 2.0, y + 7.0, w - 12.0, 0xFFFFFFFF);
+    let bind = cfg.binds.toggle_visibility.display_label();
+    draw_centered_clipped(draw, &bind, x + w / 2.0, y + 18.0, w - 12.0, 0xFFFFFF55);
 }
 
 /// Render all active EMI sidebars, subpanels, search bar, 20x20 corner buttons (`EMI` & `Tree`),
@@ -690,6 +726,16 @@ fn draw_sidebar_slot_list(
 
             draw_item_entry(host, draw, id_to_key, cache, &entry, slot.item_pos);
 
+            // Exact `EmiScreenManager.renderLastHoveredCraftable` (`0x44AA00FF` miscraft prevention lock)
+            if cfg.miscraft_prevention {
+                if let Some((lock_kind, lock_idx, ref lock_entry)) = data.locked_craftable {
+                    if lock_kind == kind && lock_idx == slot.index && lock_entry.identity() != key {
+                        draw.fill(slot.rect, 0x44AA00FF);
+                        draw_item_entry(host, draw, id_to_key, cache, lock_entry, slot.item_pos);
+                    }
+                }
+            }
+
             // Index edit mode hidden tint (red) & highlight defaulted (green)
             if kind == SidebarType::Index {
                 if cfg.edit_mode && data.hidden.contains(&key) {
@@ -702,7 +748,35 @@ fn draw_sidebar_slot_list(
     }
 }
 
-/// Render hover tooltips for the unified SidebarManager (items, corner buttons, header type icon).
+fn draw_tooltip_safe(draw: &mut dyn DrawContext, lines: &[Text], mouse: [f32; 2]) {
+    if lines.is_empty() {
+        return;
+    }
+    // Horizon's `gui_tooltip` draws starting ~12px above `mouse[1]`; clamp near the top edge
+    // so header icon tooltips (Favorites/Index at y=1..17) never clip off the top of the screen.
+    let safe_pos = [mouse[0], mouse[1].max(16.0)];
+    let _ = draw.gui_tooltip(lines, safe_pos);
+}
+
+fn sidebar_type_description(host: &dyn ClientHost, kind: SidebarType) -> String {
+    match kind {
+        SidebarType::Index => tr(host, "sidebar.type.index.description", "Displays all stacks"),
+        SidebarType::Craftables => tr(host, "sidebar.type.craftables.description", "Displays all craftable stacks"),
+        SidebarType::Favorites => tr(host, "sidebar.type.favorites.description", "Displays favorites"),
+        SidebarType::LookupHistory => {
+            tr(host, "sidebar.type.lookup_history.description", "Displays previously looked up stacks")
+        }
+        SidebarType::CraftHistory => {
+            tr(host, "sidebar.type.craft_history.description", "Displays previously crafted stacks")
+        }
+        SidebarType::Empty => tr(host, "sidebar.type.empty.description", "Displays nothing"),
+        SidebarType::Chess => tr(host, "sidebar.type.chess.description", "Chess"),
+        SidebarType::None => String::new(),
+    }
+}
+
+/// Render hover tooltips for the unified SidebarManager (items, corner buttons, header type icon)
+/// matching `EmiScreenManager.renderCurrentTooltip` & `SidebarButtonWidget.java` 1:1.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_sidebar_tooltip(
     host: &dyn ClientHost,
@@ -711,44 +785,47 @@ pub fn draw_sidebar_tooltip(
     layout: &SidebarManagerLayout,
     data: &SidebarData<'_>,
     id_to_key: &HashMap<String, ItemKey>,
+    cache: &HashMap<StackKey, ItemStack>,
     is_creative: bool,
     mouse: [f32; 2],
 ) -> bool {
     let [mx, my] = mouse;
     match hit_test_sidebar_manager(layout, mx, my) {
         SidebarHit::ConfigButton => {
-            let mut lines = vec![Text::literal(tr(host, "config.button", "EMI Config"))];
-            if cfg.help_level != HelpLevel::None {
-                push_wrapped_text(
-                    &mut lines,
-                    &tr(host, "config.button.hint", "Click to configure sidebars, search, binds and presets"),
-                    38,
-                    "gray",
-                    false,
-                );
-            }
-            let _ = draw.gui_tooltip(&lines, mouse);
+            // Exact `EmiScreenManager.java:128`: single-line `EMI Config`
+            let lines = vec![Text::literal(tr(host, "config.button", "EMI Config"))];
+            draw_tooltip_safe(draw, &lines, mouse);
             true
         }
         SidebarHit::TreeButton => {
+            // Exact `EmiScreenManager.java:131`: single-line `Recipe Tree`
             let lines = vec![Text::literal(tr(host, "bom.title", "Recipe Tree"))];
-            let _ = draw.gui_tooltip(&lines, mouse);
+            draw_tooltip_safe(draw, &lines, mouse);
             true
         }
         SidebarHit::CycleType(side) => {
+            // Exact `SidebarButtonWidget.java:25-35`: Name, Description, Favorite bind (Favorites), Cycle hint (>1 page)
             if let Some(p) = layout.panel(side) {
                 let name = tr(host, p.kind.translation_key(), p.kind.fallback_label());
+                let desc = sidebar_type_description(host, p.kind);
                 let mut lines = vec![Text::literal(name)];
-                if p.has_multiple_types {
-                    push_wrapped_text(
-                        &mut lines,
-                        &tr(host, "sidebar.cycle.hint", "Left click to cycle sidebar"),
-                        38,
-                        "gray",
-                        false,
-                    );
+                if !desc.is_empty() {
+                    lines.push(styled_text(desc, "gray", false));
                 }
-                let _ = draw.gui_tooltip(&lines, mouse);
+                if p.kind == SidebarType::Favorites && !cfg.binds.favorite.is_unbound() {
+                    let bind = format!("[{}]", cfg.binds.favorite.display_label());
+                    let line = styled_text("Press ", "gray", false)
+                        .append(styled_text(bind, "gold", false))
+                        .append(styled_text(" to add/remove a favorited stack", "gray", false));
+                    lines.push(line);
+                }
+                if p.has_multiple_types {
+                    let line = styled_text("Press ", "gray", false)
+                        .append(styled_text("[Left Button]", "gold", false))
+                        .append(styled_text(" to switch sidebars", "gray", false));
+                    lines.push(line);
+                }
+                draw_tooltip_safe(draw, &lines, mouse);
                 return true;
             }
             false
@@ -757,10 +834,23 @@ pub fn draw_sidebar_tooltip(
             if kind == SidebarType::Chess {
                 return false;
             }
+            let cheat_on = cfg.cheat_mode.is_active(is_creative);
+            // Exact `EmiScreenManager.java:758-768`: delete cursor stack tooltip when holding an item over Index in cheat mode.
+            if cheat_on && data.cursor_held && kind == SidebarType::Index && !cfg.binds.delete_cursor_stack.is_unbound()
+            {
+                let lines = vec![
+                    styled_text(tr(host, "delete_stack", "Delete held stack"), "red", false),
+                    styled_text(cfg.binds.delete_cursor_stack.display_label(), "gray", false),
+                ];
+                draw_tooltip_safe(draw, &lines, mouse);
+                return true;
+            }
+            if data.cursor_held {
+                return false;
+            }
             let Some(entry) = data.entry_at(kind, index) else {
                 return false;
             };
-            let cheat_on = cfg.cheat_mode.is_active(is_creative);
             let mut extra = Vec::new();
             if kind == SidebarType::Favorites {
                 if let Some(syn) = data.synthetic_at(index) {
@@ -775,35 +865,23 @@ pub fn draw_sidebar_tooltip(
                         }
                     };
                     push_wrapped_text(&mut extra, &status, 38, "aqua", false);
-                } else if cfg.help_level != HelpLevel::None {
-                    let hint = if cheat_on {
-                        tr(host, "favorites.cheat_hint", "L: Give stack | R: Give 1 | Favorite key: Remove")
-                    } else {
-                        tr(host, "favorites.hint", "L: Recipes | R: Uses | Favorite key: Remove")
-                    };
-                    extra.push(styled_text(hint, "gray", false));
                 }
-            } else if kind == SidebarType::Craftables && cfg.help_level != HelpLevel::None {
-                extra.push(styled_text(tr(host, "craftables.hint", "L: Fill/Craft | R: Recipes"), "gray", false));
-            } else if cfg.help_level == HelpLevel::Verbose {
-                let hint = if cheat_on {
-                    tr(host, "index.cheat_hint", "L: Give stack | R: Give 1")
-                } else {
-                    tr(host, "slot.hint", "L-Click: Recipes | R-Click: Uses")
-                };
-                extra.push(styled_text(hint, "gray", false));
             }
             if cfg.edit_mode && kind == SidebarType::Index {
-                let hidden_msg = if data.hidden.contains(&entry.identity()) {
-                    tr(host, "edit.hidden", "Hidden (Ctrl+Click to unhide)")
-                } else {
-                    tr(host, "edit.visible", "Edit mode: Ctrl+Click to hide")
-                };
-                extra.push(styled_text(hidden_msg, "red", false));
+                extra.push(styled_text(
+                    format!("Press {} to hide stack", cfg.binds.hide_stack.display_label()),
+                    "gray",
+                    false,
+                ));
+                extra.push(styled_text(
+                    format!("Press {} to hide stacks by ID", cfg.binds.hide_stack_by_id.display_label()),
+                    "gray",
+                    false,
+                ));
             }
-            let lines = item_tooltip_lines(host, cfg, id_to_key, &entry, extra);
+            let lines = item_tooltip_lines(host, cfg, id_to_key, cache, &entry, extra, is_creative);
             if !lines.is_empty() {
-                let _ = draw.gui_tooltip(&lines, mouse);
+                draw_tooltip_safe(draw, &lines, mouse);
                 return true;
             }
             false
@@ -856,22 +934,48 @@ pub fn draw_recipe_screen(
         draw_item_entry(host, draw, id_to_key, cache, &ItemEntry::plain(&tab.icon_id), tab.icon_pos);
     }
 
-    // 4. Tab page arrows (`buttons.png` 12x12 u=0 / u=12)
-    if let Some(r) = layout.tab_prev {
-        draw_sized_button(draw, r, 0.0, 0.0, true, rect_contains(r, mx, my));
-    }
-    if let Some(r) = layout.tab_next {
-        draw_sized_button(draw, r, 12.0, 0.0, true, rect_contains(r, mx, my));
-    }
+    // 4. Tab page arrows (`RecipeScreen.java:74-77`: always drawn, disabled when <= tabPageSize)
+    let tp_prev = layout.tab_prev.unwrap_or([layout.panel[0] + 2.0, layout.panel[1] - 18.0, 12.0, 12.0]);
+    let tp_next =
+        layout.tab_next.unwrap_or([layout.panel[0] + layout.panel[2] - 14.0, layout.panel[1] - 18.0, 12.0, 12.0]);
+    draw_sized_button(
+        draw,
+        tp_prev,
+        0.0,
+        0.0,
+        layout.tab_prev.is_some(),
+        layout.tab_prev.is_some() && rect_contains(tp_prev, mx, my),
+    );
+    draw_sized_button(
+        draw,
+        tp_next,
+        12.0,
+        0.0,
+        layout.tab_next.is_some(),
+        layout.tab_next.is_some() && rect_contains(tp_next, mx, my),
+    );
 
     // 5. Category title inset bar (`background.png` 9-patch u=0, v=16, corner=3, center=6) + `<` / `>` arrows
     draw_nine_patch(draw, TEX_BACKGROUND, layout.category_bar, 0.0, 16.0, 3.0, 6.0);
-    if let Some(r) = layout.category_prev {
-        draw_sized_button(draw, r, 0.0, 0.0, true, rect_contains(r, mx, my));
-    }
-    if let Some(r) = layout.category_next {
-        draw_sized_button(draw, r, 12.0, 0.0, true, rect_contains(r, mx, my));
-    }
+    let cat_prev = layout.category_prev.unwrap_or([layout.panel[0] + 5.0, layout.panel[1] + 5.0, 12.0, 12.0]);
+    let cat_next =
+        layout.category_next.unwrap_or([layout.panel[0] + layout.panel[2] - 17.0, layout.panel[1] + 5.0, 12.0, 12.0]);
+    draw_sized_button(
+        draw,
+        cat_prev,
+        0.0,
+        0.0,
+        layout.category_prev.is_some(),
+        layout.category_prev.is_some() && rect_contains(cat_prev, mx, my),
+    );
+    draw_sized_button(
+        draw,
+        cat_next,
+        12.0,
+        0.0,
+        layout.category_next.is_some(),
+        layout.category_next.is_some() && rect_contains(cat_next, mx, my),
+    );
     let cat_title = if layout.category_title_key.is_empty() {
         layout.category_title_fallback.clone()
     } else {
@@ -903,12 +1007,24 @@ pub fn draw_recipe_screen(
     // 6. Page inset bar (`background.png` 9-patch u=0, v=16, corner=3, center=6) + `<` / `>` arrows
     if let Some(pb) = layout.page_bar {
         draw_nine_patch(draw, TEX_BACKGROUND, pb, 0.0, 16.0, 3.0, 6.0);
-        if let Some(r) = layout.page_prev {
-            draw_sized_button(draw, r, 0.0, 0.0, true, rect_contains(r, mx, my));
-        }
-        if let Some(r) = layout.page_next {
-            draw_sized_button(draw, r, 12.0, 0.0, true, rect_contains(r, mx, my));
-        }
+        let pg_prev = layout.page_prev.unwrap_or([layout.panel[0] + 5.0, pb[1], 12.0, 12.0]);
+        let pg_next = layout.page_next.unwrap_or([layout.panel[0] + layout.panel[2] - 17.0, pb[1], 12.0, 12.0]);
+        draw_sized_button(
+            draw,
+            pg_prev,
+            0.0,
+            0.0,
+            layout.page_prev.is_some(),
+            layout.page_prev.is_some() && rect_contains(pg_prev, mx, my),
+        );
+        draw_sized_button(
+            draw,
+            pg_next,
+            12.0,
+            0.0,
+            layout.page_next.is_some(),
+            layout.page_next.is_some() && rect_contains(pg_next, mx, my),
+        );
         let page_text = page_text_for_width(draw, layout.page_index + 1, layout.page_count, pb[2] - 4.0);
         draw_centered_clipped(draw, &page_text, pb[0] + pb[2] / 2.0, pb[1] + 2.0, pb[2] - 4.0, 0xFFFFFFFF);
     }
@@ -976,6 +1092,8 @@ fn draw_recipe_block(
     active_tree_recipe_id: Option<&str>,
 ) {
     let [mx, my] = mouse;
+    // Exact `RecipeBackground.java:30`: inner bevelled 9-patch frame (`background.png` u=27, v=0, corner=4, center=1)
+    draw_nine_patch(draw, TEX_BACKGROUND, block.background_rect, 27.0, 0.0, 4.0, 1.0);
     let fill_hovered = block.fill_button.is_some_and(|r| rect_contains(r, mx, my));
     let missing_mask: Vec<bool> =
         if fill_hovered { recipe.map(|r| missing_slots(r, inventory)).unwrap_or_default() } else { Vec::new() };
@@ -990,6 +1108,38 @@ fn draw_recipe_block(
                     if w > 0.0 {
                         draw.sprite(TEX_WIDGETS, [44.0, 17.0, w, 17.0], [rect[0], rect[1], w, 17.0], None);
                     }
+                }
+            }
+            DecorationLayout::BrewingStand { rect } => {
+                // Exact `EmiBrewingRecipe.java:65-70`: `gui/container/brewing_stand` [16, 14, 103, 61]
+                // + full fuel bar + animated brew arrow (20s) + animated bubbles (700ms).
+                let [bx, by, _, _] = *rect;
+                draw.sprite("gui/container/brewing_stand", [16.0, 14.0, 103.0, 61.0], *rect, None);
+                draw.sprite(
+                    "gui/sprites/container/brewing_stand/fuel_length",
+                    [0.0, 0.0, 18.0, 4.0],
+                    [bx + 44.0, by + 30.0, 18.0, 4.0],
+                    None,
+                );
+                let arrow_h = (((raw_tick % 400) as f32 / 400.0) * 28.0).floor().clamp(0.0, 28.0);
+                if arrow_h > 0.0 {
+                    draw.sprite(
+                        "gui/sprites/container/brewing_stand/brew_progress",
+                        [0.0, 0.0, 9.0, arrow_h],
+                        [bx + 81.0, by + 2.0, 9.0, arrow_h],
+                        None,
+                    );
+                }
+                const BUBBLE_HEIGHTS: [f32; 7] = [29.0, 24.0, 20.0, 16.0, 11.0, 6.0, 0.0];
+                let bh = BUBBLE_HEIGHTS[((raw_tick / 2) as usize) % BUBBLE_HEIGHTS.len()];
+                if bh > 0.0 {
+                    let dy = 29.0 - bh;
+                    draw.sprite(
+                        "gui/sprites/container/brewing_stand/bubbles",
+                        [0.0, dy, 12.0, bh],
+                        [bx + 47.0, by + dy, 12.0, bh],
+                        None,
+                    );
                 }
             }
             DecorationLayout::BrewingArrow { rect } => {
@@ -1027,8 +1177,7 @@ fn draw_recipe_block(
     }
     if let Some(r) = block.fill_button {
         let can_craft = recipe.is_some_and(|rec| can_craft_recipe(rec, inventory));
-        let active = can_craft || host.screen_menu().is_some();
-        draw_sized_button(draw, r, 24.0, 0.0, active, fill_hovered);
+        draw_sized_button(draw, r, 24.0, 0.0, can_craft, fill_hovered);
     }
     if let Some(r) = block.tree_button {
         let is_active_tree = active_tree_recipe_id.is_some_and(|id| id == block.recipe_id);
@@ -1038,6 +1187,9 @@ fn draw_recipe_block(
     if let Some(r) = block.default_button {
         let base_v = if block.is_default { 36.0 } else { 0.0 };
         draw_sized_button(draw, r, 48.0, base_v, true, rect_contains(r, mx, my));
+    }
+    if let Some(r) = block.screenshot_button {
+        draw_sized_button(draw, r, 60.0, 0.0, true, rect_contains(r, mx, my));
     }
 }
 
@@ -1064,7 +1216,9 @@ fn draw_slot(
     cycle_tick: usize,
 ) {
     let [mx, my] = mouse;
-    draw_emi_slot(draw, slot.rect, slot.is_large);
+    if slot.draw_back {
+        draw_emi_slot(draw, slot.rect, slot.is_large);
+    }
 
     if let Some(fluid) = &slot.fluid {
         draw_fluid_entry(draw, fluid, cfg.fluid_unit, slot.item_pos);
@@ -1114,30 +1268,42 @@ fn draw_bom_screen(
     if bom.is_empty {
         let cx = bom.center[0];
         let cy = bom.center[1];
+        // Exact `BoMScreen.java:202-215`: "Welcome to EMI" (3-color E/M/I), no-tree prompt, random tree hint, gold [ctrl + r]
+        let pre = "Welcome to ";
+        let pw = draw.text_width(pre);
+        let ew = draw.text_width("E");
+        let mw = draw.text_width("M");
+        let iw = draw.text_width("I");
+        let mut wx = (cx - (pw + ew + mw + iw) / 2.0).floor();
+        draw.text(pre, [wx, cy - 48.0], 0xFFFFFFFF, true);
+        wx += pw;
+        draw.text("E", [wx, cy - 48.0], 0xFFEB7BFC, true);
+        wx += ew;
+        draw.text("M", [wx, cy - 48.0], 0xFF7BFCA2, true);
+        wx += mw;
+        draw.text("I", [wx, cy - 48.0], 0xFF7BEBFC, true);
         draw_centered_clipped(
             draw,
-            &tr(host, "bom.welcome", "Welcome to EMI's Recipe Tree"),
+            &tr(host, "bom.no_tree", "You haven't set a recipe tree to view yet..."),
             cx,
-            cy - 56.0,
+            cy - 28.0,
             sw - 24.0,
             0xFFFFFFFF,
         );
         draw_centered_clipped(
             draw,
-            &tr(host, "bom.no_tree", "No recipe tree is currently set. Click the tree button on any recipe."),
-            cx,
-            cy - 32.0,
-            sw - 24.0,
-            0xFFCCCCCC,
-        );
-        draw_centered_clipped(
-            draw,
-            &tr(host, "bom.random_hint", "Or press Ctrl+R to generate a random recipe tree!"),
+            &tr(host, "bom.random_tree", "Perhaps you'd like to see a random one?"),
             cx,
             cy - 8.0,
             sw - 24.0,
-            0xFFAAAAAA,
+            0xFFFFFFFF,
         );
+        let p_pre = "Press ";
+        let p_key = "[ctrl + r]";
+        let p_total = draw.text_width(p_pre) + draw.text_width(p_key);
+        let px = (cx - p_total / 2.0).floor();
+        draw.text(p_pre, [px, cy + 12.0], 0xFFFFFFFF, true);
+        draw.text(p_key, [px + draw.text_width(p_pre), cy + 12.0], 0xFFFFAA00, true);
     } else {
         // 1. Orthogonal connector edges
         for edge in &bom.tree_edges {
@@ -1226,29 +1392,50 @@ fn draw_bom_node(
     draw_item_with_label(host, draw, id_to_key, cache, &node.item, node.item_pos, lbl.as_deref());
 }
 
+/// Build full vanilla item tooltips via `host.item_resource_tooltip` (enchantments, potion effects,
+/// attributes, durability, lore) + EMI's optional dev ID & blue italic mod name (`EmiStack.getTooltip`).
 fn item_tooltip_lines(
     host: &dyn ClientHost,
     cfg: &EmiConfig,
     id_to_key: &HashMap<String, ItemKey>,
+    cache: &HashMap<StackKey, ItemStack>,
     entry: &ItemEntry,
     extra: Vec<Text>,
+    is_creative: bool,
 ) -> Vec<Text> {
-    let mut lines = Vec::new();
-    let name = display_name(host, id_to_key, &entry.id, &entry.components);
-    let title = if entry.count > 1 {
-        format!("{} x{}", if name.is_empty() { &entry.id } else { &name }, entry.count)
-    } else if name.is_empty() {
-        entry.id.clone()
-    } else {
-        name
-    };
-    lines.push(Text::literal(title));
-    lines.extend(extra);
-    if cfg.dev_mode {
-        lines.push(styled_text(entry.id.clone(), "dark_gray", false));
+    let mut lines: Vec<Text> = Vec::new();
+    let mut got_vanilla = false;
+    if let Some(stack) = resolve_item_stack(host, id_to_key, cache, entry) {
+        if let Some(elems) = ItemResource::of(&stack).tooltip(host, cfg.dev_mode, is_creative) {
+            for elem in elems {
+                if let TooltipElement::Text(txt, _) = elem {
+                    lines.push(txt);
+                }
+            }
+            got_vanilla = !lines.is_empty();
+        }
     }
+    if !got_vanilla {
+        let name = display_name(host, id_to_key, &entry.id, &entry.components);
+        let title = if entry.count > 1 {
+            format!("{} x{}", if name.is_empty() { &entry.id } else { &name }, entry.count)
+        } else if name.is_empty() {
+            entry.id.clone()
+        } else {
+            name
+        };
+        lines.push(Text::literal(title));
+        if cfg.dev_mode {
+            lines.push(styled_text(entry.id.clone(), "dark_gray", false));
+        }
+    }
+    lines.extend(extra);
     if cfg.append_mod_id {
-        lines.push(styled_text(format_mod_name(entry.namespace()), "blue", true));
+        let mod_name = format_mod_name(entry.namespace());
+        let already_present = lines.last().is_some_and(|l| l.plain() == mod_name);
+        if !already_present {
+            lines.push(styled_text(mod_name, "blue", true));
+        }
     }
     lines
 }
@@ -1264,8 +1451,10 @@ pub fn draw_recipe_tooltip(
     state: &RecipeScreenState,
     layout: &ScreenLayout,
     id_to_key: &HashMap<String, ItemKey>,
+    cache: &HashMap<StackKey, ItemStack>,
     inventory: &HashMap<StackKey, u32>,
     bom_report: Option<&BomReport>,
+    is_creative: bool,
     mouse: [f32; 2],
     cycle_tick: usize,
 ) {
@@ -1288,24 +1477,13 @@ pub fn draw_recipe_tooltip(
         HitTarget::CategoryHeader if !layout.resolving => {
             vec![Text::literal(tr(host, "view_all_recipes", "Click to view all recipes"))]
         }
-        HitTarget::Workstation(id) => item_tooltip_lines(
-            host,
-            cfg,
-            id_to_key,
-            &ItemEntry::plain(id),
-            if cfg.help_level != HelpLevel::None {
-                vec![styled_text(tr(host, "workstation.hint", "Click to view station recipes"), "gray", false)]
-            } else {
-                Vec::new()
-            },
-        ),
+        HitTarget::Workstation(id) => {
+            item_tooltip_lines(host, cfg, id_to_key, cache, &ItemEntry::plain(id), Vec::new(), is_creative)
+        }
         HitTarget::FluidSlot(fluid) => {
             let name = host.fluid_name(&fluid.id);
             let title = if name.is_empty() { fluid.id.clone() } else { name };
             let mut out = vec![Text::literal(format!("{title} ({})", fluid.format_amount_with(cfg.fluid_unit)))];
-            if cfg.help_level != HelpLevel::None {
-                out.push(styled_text(tr(host, "slot.hint", "L-Click: Recipes | R-Click: Uses"), "gray", false));
-            }
             if cfg.append_mod_id {
                 out.push(styled_text(format_mod_name(fluid.namespace()), "blue", true));
             }
@@ -1348,10 +1526,7 @@ pub fn draw_recipe_tooltip(
                     }
                 }
             }
-            if cfg.help_level != HelpLevel::None {
-                extra.push(styled_text(tr(host, "slot.hint", "L-Click: Recipes | R-Click: Uses"), "gray", false));
-            }
-            item_tooltip_lines(host, cfg, id_to_key, entry, extra)
+            item_tooltip_lines(host, cfg, id_to_key, cache, entry, extra, is_creative)
         }
         HitTarget::FillButton { recipe_index, .. } => {
             let mut out = vec![Text::literal(tr(host, "fill.title", "Fill recipe"))];
@@ -1381,6 +1556,9 @@ pub fn draw_recipe_tooltip(
                 false,
             );
             out
+        }
+        HitTarget::ScreenshotButton { .. } => {
+            vec![Text::literal(tr(host, "recipe_screenshot", "Take Recipe Screenshot"))]
         }
         HitTarget::ResolveButton { .. } => {
             vec![Text::literal(tr(host, "bom.resolve.use", "Use this recipe in Recipe Tree"))]
@@ -1458,19 +1636,9 @@ pub fn draw_recipe_tooltip(
                 };
                 extra.push(styled_text(hint, "aqua", false));
             }
-            item_tooltip_lines(host, cfg, id_to_key, &node.item, extra)
+            item_tooltip_lines(host, cfg, id_to_key, cache, &node.item, extra, is_creative)
         }
-        HitTarget::BomItem(entry) => item_tooltip_lines(
-            host,
-            cfg,
-            id_to_key,
-            &entry,
-            if cfg.help_level != HelpLevel::None {
-                vec![styled_text(tr(host, "slot.hint", "L-Click: Recipes | R-Click: Uses"), "gray", false)]
-            } else {
-                Vec::new()
-            },
-        ),
+        HitTarget::BomItem(entry) => item_tooltip_lines(host, cfg, id_to_key, cache, &entry, Vec::new(), is_creative),
         HitTarget::DecorationTooltip(text) => vec![Text::literal(text)],
         _ => Vec::new(),
     };
