@@ -22,6 +22,10 @@ side-by-side visual verification against Java Minecraft running EMI.
 - [x] Resource-pack JSON loaders, recipe screenshot cropping, `effect_location`, `recipe_book_action`
       interception, BoM zoom icon scaling, and optional EMI networking (`v0.8.0`): verified live
       in-game in Survival and Creative.
+- [x] Scaled text rendering & `MicroTextRenderer` (`v0.8.1`): proportional zoomed text across the
+      Recipe Tree via `DrawContext::gui_paint` (`PoseOp::Scale`), auto-fitted stack counts in
+      Crafting Mode, and upstream `microfont.png` badges on synthetic Favorites steps and fluid
+      slots; verified live in-game.
 
 ## Recipes & Categories
 
@@ -46,10 +50,11 @@ side-by-side visual verification against Java Minecraft running EMI.
 
 - [x] Interactive node-by-node crafting tree with Resolution Picker, tag substitutions, fold/raw
       toggles, and ideal zero-leftover batch snapping (`v0.3.0`).
-- [x] Pan & zoom viewport with scaled node boxes and item icons, `Shift+Left-click` auto-resolve
-      from inventory, `Ctrl+R` random tree, `Ctrl+C` clear tree, exact `Welcome to EMI` empty
-      state, and **Craft-from-Tree mode** with live Favorites sidebar progress and container/chest
-      item highlighting (`v0.5.0`, `v0.7.0`, `v0.8.0`).
+- [x] Pan & zoom viewport with scaled node boxes, item icons, headers, and stack counts,
+      `Shift+Left-click` auto-resolve from inventory, `Ctrl+R` random tree, `Ctrl+C` clear tree,
+      exact `Welcome to EMI` empty state, and **Craft-from-Tree mode** with `MicroTextRenderer`
+      badges in Favorites and container/chest item highlighting (`v0.5.0`, `v0.7.0`, `v0.8.0`,
+      `v0.8.1`).
 
 ## Interface, Sidebars, Configuration, Commands & Networking
 
@@ -81,8 +86,6 @@ side-by-side visual verification against Java Minecraft running EMI.
 
 ## Remaining Future Work (Waiting on Upstream API / Ecosystem)
 
-- [ ] Scaled text rendering (`MicroTextRenderer`) once Horizon exposes scaled text drawing on
-      `DrawContext`.
 - [ ] Visually hiding the vanilla recipe book toggle button once Horizon exposes a pre-render
       cancel hook with the button's `rect`.
 - [ ] Dedicated multiplayer server-side recipe-fill packet (`emi:fill_recipe`), JEI compat, and
@@ -91,6 +94,6 @@ side-by-side visual verification against Java Minecraft running EMI.
 ## Releases & CI
 
 - [x] Public repository (`fosoaq/emi-horizon`) with `.hmod` releases on GitHub Releases.
-- [x] Automated CI running `rustfmt`, the 41-test `emi-core` parity & 12-language suite, version
+- [x] Automated CI running `rustfmt`, the 42-test `emi-core` parity & 12-language suite, version
       consistency check, native & `wasm32-wasip2` compilation against the public stock Horizon Mod
-      SDK, and `.hmod` packaging (`v0.8.0`).
+      SDK, and `.hmod` packaging (`v0.8.1`).

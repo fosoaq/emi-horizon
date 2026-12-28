@@ -1,7 +1,7 @@
 //! Pixel-accurate EMI Renderer using upstream MIT EMI texture sheets (`background.png`,
-//! `buttons.png`, `widgets.png`, `dash.png`, `grid.png`, `pieces.png`), ported 1:1 from
-//! `EmiRenderHelper.java`, `EmiScreenManager.java`, `RecipeScreen.java`, and `BoMScreen.java`
-//! (https://github.com/emilyploszaj/emi, MIT).
+//! `buttons.png`, `widgets.png`, `dash.png`, `grid.png`, `pieces.png`, `microfont.png`), ported
+//! 1:1 from `EmiRenderHelper.java`, `EmiScreenManager.java`, `RecipeScreen.java`, `BoMScreen.java`,
+//! and `MicroTextRenderer.java` (https://github.com/emilyploszaj/emi, MIT).
 
 use std::collections::{HashMap, HashSet};
 
@@ -14,10 +14,12 @@ use emi_core::layout::{
     BomLayout, DecorationLayout, HitTarget, RecipeBlockLayout, RecipeScreenState, ScreenLayout, SlotLayout,
     TreeNodeLayout, hit_test, rect_contains,
 };
+use emi_core::micro_text::{MICRO_GLYPH_HEIGHT, format_amount, format_quantity, layout_micro_text};
 use emi_core::model::{FluidEntry, ItemEntry, StackKey, format_mod_name};
 use emi_core::recipes::RecipeIndex;
 use emi_core::sidebar::{SidebarHit, SidebarManagerLayout, SidebarPanelLayout, hit_test_sidebar_manager};
-use mod_api::{ClientHost, DrawContext, ItemKey, ItemResource, ItemStack, Text, TooltipElement};
+use mod_api::client::hud_layout::PoseOp;
+use mod_api::{ClientHost, DrawContext, GuiDraw, ItemKey, ItemResource, ItemStack, Text, TooltipElement};
 
 use crate::recipes::{display_name, resolve_item_stack};
 use crate::tr;
@@ -29,6 +31,7 @@ pub(crate) const TEX_CONFIG: &str = "emi:gui/config";
 pub(crate) const TEX_DASH: &str = "emi:gui/dash";
 pub(crate) const TEX_GRID: &str = "emi:gui/grid";
 pub(crate) const TEX_PIECES: &str = "emi:gui/pieces";
+pub(crate) const TEX_MICROFONT: &str = "emi:gui/microfont";
 
 const HOVER_TINT: u32 = 0x80FFFFFF;
 const MISSING_TINT: u32 = 0x68FF2A2A;
@@ -280,13 +283,105 @@ pub(crate) fn draw_centered_clipped(
     draw.text(&shown, [(center_x - w / 2.0).floor(), y], color, true);
 }
 
+/// Draw a line of text scaled about `at` via `DrawContext::gui_paint` (`PoseOp::Translate` + `PoseOp::Scale`).
+pub(crate) fn draw_text_scaled(
+    draw: &mut dyn DrawContext,
+    text: &str,
+    at: [f32; 2],
+    scale: f32,
+    argb: u32,
+    shadow: bool,
+) {
+    if !scale.is_finite() || scale <= 0.0 || text.is_empty() {
+        return;
+    }
+    if (scale - 1.0).abs() < 0.01 {
+        draw.text(text, at, argb, shadow);
+        return;
+    }
+    let draws = [
+        GuiDraw::Push(vec![PoseOp::Translate(at[0], at[1]), PoseOp::Scale(scale, scale)]),
+        GuiDraw::Text { text: Text::literal(text.to_owned()), x: 0, y: 0, color: argb, shadow },
+        GuiDraw::Pop,
+    ];
+    let _ = draw.gui_paint(&draws);
+}
+
+fn draw_centered_scaled(draw: &mut dyn DrawContext, text: &str, center_x: f32, y: f32, scale: f32, color: u32) {
+    let w = draw.text_width(text) * scale;
+    draw_text_scaled(draw, text, [(center_x - w / 2.0).floor(), y], scale, color, true);
+}
+
+/// Render compact pixel-art quantity or fluid volume (`MicroTextRenderer.java`) right-aligned
+/// at `(right, bottom)` using `emi:gui/microfont`, falling back to scaled text on overflow or missing sprite.
+#[allow(clippy::too_many_arguments)]
+fn draw_micro_text(
+    draw: &mut dyn DrawContext,
+    amount: u64,
+    volume: bool,
+    unit: FluidUnit,
+    constraint: i32,
+    right: f32,
+    bottom: f32,
+    scale: f32,
+    outline_color: u32,
+) {
+    if !scale.is_finite() || scale <= 0.0 {
+        return;
+    }
+    let text = format_amount(amount, volume, unit, constraint);
+    let (total_w, glyphs) = layout_micro_text(&text);
+    if glyphs.is_empty() {
+        let s = (0.6 * scale).clamp(0.4, 2.0);
+        let tw = draw.text_width(&text) * s;
+        draw_text_scaled(draw, &text, [(right - tw).floor(), (bottom - 7.0 * s).floor()], s, 0xFFFFFFFF, true);
+        return;
+    }
+    let base_x = (right - total_w as f32 * scale).floor();
+    let base_y = (bottom - MICRO_GLYPH_HEIGHT as f32 * scale).floor();
+    let mut drew_any = false;
+    for placed in &glyphs {
+        let g = placed.glyph;
+        let gx = base_x + placed.x_offset as f32 * scale;
+        let gw = g.width as f32 * scale;
+        let gh = MICRO_GLYPH_HEIGHT as f32 * scale;
+        let u = g.u as f32;
+        let v = g.v as f32;
+        let w = g.width as f32;
+        let h = MICRO_GLYPH_HEIGHT as f32;
+        if draw.sprite(TEX_MICROFONT, [u, v, w, h], [gx, base_y, gw, gh], Some(outline_color)) {
+            draw.sprite(TEX_MICROFONT, [u, v + h, w, h], [gx, base_y, gw, gh], None);
+            drew_any = true;
+        }
+    }
+    if !drew_any {
+        let s = (0.55 * scale).clamp(0.4, 2.0);
+        let tw = draw.text_width(&text) * s;
+        draw_text_scaled(draw, &text, [(right - tw).floor(), (bottom - 7.0 * s).floor()], s, 0xFFFFFFFF, true);
+    }
+}
+
 fn format_count(count: u32) -> Option<String> {
     if count <= 1 {
         None
     } else if count < 1000 {
         Some(count.to_string())
     } else {
-        Some(format!("{}k", count / 1000))
+        Some(format_quantity(count as u64, 18))
+    }
+}
+
+fn draw_item_icon_only(
+    host: &dyn ClientHost,
+    draw: &mut dyn DrawContext,
+    id_to_key: &HashMap<String, ItemKey>,
+    cache: &HashMap<StackKey, ItemStack>,
+    entry: &ItemEntry,
+    pos: [f32; 2],
+    size: f32,
+) {
+    if let Some(stack) = resolve_item_stack(host, id_to_key, cache, entry) {
+        draw.item_stack(&stack, pos, size);
     }
 }
 
@@ -317,12 +412,37 @@ fn draw_item_with_label_sized(
         return;
     };
     if (size - 16.0).abs() < 0.25 {
-        draw.gui_draw_item_with(&stack, pos, label);
+        let fits_vanilla = label.is_none_or(|t| draw.text_width(t) <= 17.0);
+        if fits_vanilla {
+            draw.gui_draw_item_with(&stack, pos, label);
+        } else if let Some(text) = label {
+            draw.item_stack(&stack, pos, 16.0);
+            let tw = draw.text_width(text).max(1.0);
+            let scale = (17.0 / tw).clamp(0.5, 0.85);
+            draw_text_scaled(
+                draw,
+                text,
+                [(pos[0] + 17.0 - tw * scale).floor(), (pos[1] + 16.0 - 7.0 * scale).floor()],
+                scale,
+                0xFFFFFFFF,
+                true,
+            );
+        }
     } else {
         draw.item_stack(&stack, pos, size);
         if let Some(text) = label {
-            let tw = draw.text_width(text);
-            draw.text(text, [(pos[0] + size - tw + 1.0).floor(), (pos[1] + size - 7.0).floor()], 0xFFFFFFFF, true);
+            let base_scale = (size / 16.0).clamp(0.45, 2.0);
+            let tw = draw.text_width(text).max(1.0);
+            let max_w = size + 3.0 * base_scale;
+            let scale = if tw * base_scale > max_w { (max_w / tw).clamp(0.35, base_scale) } else { base_scale };
+            draw_text_scaled(
+                draw,
+                text,
+                [(pos[0] + size - tw * scale + 1.0 * scale).floor(), (pos[1] + size - 7.0 * scale).floor()],
+                scale,
+                0xFFFFFFFF,
+                true,
+            );
         }
     }
 }
@@ -336,18 +456,6 @@ fn draw_item_entry(
     pos: [f32; 2],
 ) {
     draw_item_entry_sized(host, draw, id_to_key, cache, entry, pos, 16.0);
-}
-
-fn draw_item_with_label(
-    host: &dyn ClientHost,
-    draw: &mut dyn DrawContext,
-    id_to_key: &HashMap<String, ItemKey>,
-    cache: &HashMap<StackKey, ItemStack>,
-    entry: &ItemEntry,
-    pos: [f32; 2],
-    label: Option<&str>,
-) {
-    draw_item_with_label_sized(host, draw, id_to_key, cache, entry, pos, 16.0, label);
 }
 
 pub fn cycling_stack(stacks: &[ItemEntry], cycle_tick: usize) -> Option<&ItemEntry> {
@@ -737,24 +845,40 @@ fn draw_sidebar_slot_list(
                 draw.fill(slot.rect, HOVER_TINT);
             }
 
-            // Synthetic BoM crafting step status borders inside Favorites sidebar
+            // Synthetic BoM crafting step (`EmiFavorite.Synthetic.render`: colored MicroTextRenderer badge)
+            let mut drew_synthetic = false;
             if kind == SidebarType::Favorites {
                 if let Some(syn) = data.synthetic_at(slot.index) {
-                    let tint = match syn.state {
-                        CraftState::RawMissing => 0x55FF2222,
-                        CraftState::Uncraftable => 0x55FF8800,
-                        CraftState::Partial => 0x55DD44FF,
-                        CraftState::Craftable => 0x6622AAFF,
+                    let badge_color = match syn.state {
+                        CraftState::RawMissing => 0xFF911300,
+                        CraftState::Uncraftable => 0xFF915900,
+                        CraftState::Partial => 0xFF790091,
+                        CraftState::Craftable => 0xFF00918E,
                     };
-                    draw.fill(slot.rect, tint);
-                    draw_rect_outline(draw, slot.rect, tint | 0xFF000000);
+                    draw.fill(slot.rect, (badge_color & 0x00FF_FFFF) | 0x3300_0000);
+                    draw_rect_outline(draw, slot.rect, badge_color);
+                    draw_item_icon_only(host, draw, id_to_key, cache, &entry, slot.item_pos, 16.0);
+                    draw_micro_text(
+                        draw,
+                        syn.item.count as u64,
+                        false,
+                        cfg.fluid_unit,
+                        18,
+                        slot.item_pos[0] + 17.0,
+                        slot.item_pos[1] + 17.0,
+                        1.0,
+                        badge_color,
+                    );
+                    drew_synthetic = true;
                 }
                 if data.drag_fav_from.is_some() && rect_contains(slot.rect, mx, my) {
                     draw.fill([slot.rect[0] - 1.0, slot.rect[1], 2.0, slot.rect[3]], 0xFF00FFFF);
                 }
             }
 
-            draw_item_entry(host, draw, id_to_key, cache, &entry, slot.item_pos);
+            if !drew_synthetic {
+                draw_item_entry(host, draw, id_to_key, cache, &entry, slot.item_pos);
+            }
 
             // Exact `EmiScreenManager.renderLastHoveredCraftable` (`0x44AA00FF` miscraft prevention lock)
             if cfg.miscraft_prevention {
@@ -1225,11 +1349,8 @@ fn draw_recipe_block(
 
 fn draw_fluid_entry(draw: &mut dyn DrawContext, fluid: &FluidEntry, unit: FluidUnit, pos: [f32; 2]) {
     draw.fluid(&fluid.id, pos, 16.0);
-    let label = fluid.format_amount_with(unit);
-    if !label.is_empty() {
-        let tw = draw.text_width(&label);
-        let lx = (pos[0] + 16.0 - tw).max(pos[0]);
-        draw.text(&label, [lx, pos[1] + 9.0], 0xFFFFFFFF, true);
+    if fluid.amount_mb > 0 {
+        draw_micro_text(draw, fluid.amount_mb as u64, true, unit, 18, pos[0] + 17.0, pos[1] + 17.0, 1.0, 0xFF000000);
     }
 }
 
@@ -1295,45 +1416,50 @@ fn draw_bom_screen(
     draw.fill([0.0, 0.0, sw, sh], 0xDD000000);
     draw.draw_menu_background([0.0, 0.0, sw, sh], true);
 
+    let scale = bom.zoom_scale;
+
     if bom.is_empty {
         let cx = bom.center[0];
         let cy = bom.center[1];
         // Exact `BoMScreen.java:202-215`: "Welcome to EMI" (3-color E/M/I), no-tree prompt, random tree hint, gold [ctrl + r]
         let pre = "Welcome to ";
-        let pw = draw.text_width(pre);
-        let ew = draw.text_width("E");
-        let mw = draw.text_width("M");
-        let iw = draw.text_width("I");
+        let pw = draw.text_width(pre) * scale;
+        let ew = draw.text_width("E") * scale;
+        let mw = draw.text_width("M") * scale;
+        let iw = draw.text_width("I") * scale;
         let mut wx = (cx - (pw + ew + mw + iw) / 2.0).floor();
-        draw.text(pre, [wx, cy - 48.0], 0xFFFFFFFF, true);
+        let y0 = (cy - 48.0 * scale).floor();
+        draw_text_scaled(draw, pre, [wx, y0], scale, 0xFFFFFFFF, true);
         wx += pw;
-        draw.text("E", [wx, cy - 48.0], 0xFFEB7BFC, true);
+        draw_text_scaled(draw, "E", [wx, y0], scale, 0xFFEB7BFC, true);
         wx += ew;
-        draw.text("M", [wx, cy - 48.0], 0xFF7BFCA2, true);
+        draw_text_scaled(draw, "M", [wx, y0], scale, 0xFF7BFCA2, true);
         wx += mw;
-        draw.text("I", [wx, cy - 48.0], 0xFF7BEBFC, true);
-        draw_centered_clipped(
+        draw_text_scaled(draw, "I", [wx, y0], scale, 0xFF7BEBFC, true);
+        draw_centered_scaled(
             draw,
             &tr(host, "bom.no_tree", "You haven't set a recipe tree to view yet..."),
             cx,
-            cy - 28.0,
-            sw - 24.0,
+            (cy - 28.0 * scale).floor(),
+            scale,
             0xFFFFFFFF,
         );
-        draw_centered_clipped(
+        draw_centered_scaled(
             draw,
             &tr(host, "bom.random_tree", "Perhaps you'd like to see a random one?"),
             cx,
-            cy - 8.0,
-            sw - 24.0,
+            (cy - 8.0 * scale).floor(),
+            scale,
             0xFFFFFFFF,
         );
         let p_pre = "Press ";
         let p_key = "[ctrl + r]";
-        let p_total = draw.text_width(p_pre) + draw.text_width(p_key);
+        let p_pre_w = draw.text_width(p_pre) * scale;
+        let p_total = p_pre_w + draw.text_width(p_key) * scale;
         let px = (cx - p_total / 2.0).floor();
-        draw.text(p_pre, [px, cy + 12.0], 0xFFFFFFFF, true);
-        draw.text(p_key, [px + draw.text_width(p_pre), cy + 12.0], 0xFFFFAA00, true);
+        let py = (cy + 12.0 * scale).floor();
+        draw_text_scaled(draw, p_pre, [px, py], scale, 0xFFFFFFFF, true);
+        draw_text_scaled(draw, p_key, [px + p_pre_w, py], scale, 0xFFFFAA00, true);
     } else {
         // 1. Orthogonal connector edges
         for edge in &bom.tree_edges {
@@ -1347,12 +1473,11 @@ fn draw_bom_screen(
 
         // 3. `xN` batch count right beside root node (`BoMScreen.java:231-236`)
         let batch_color = if rect_contains(bom.batch_label_rect, mx, my) { 0xFF8099FF } else { 0xFFFFFFFF };
-        draw.text(&bom.batch_text, bom.batch_label_pos, batch_color, true);
+        draw_text_scaled(draw, &bom.batch_text, bom.batch_label_pos, scale, batch_color, true);
 
-        // 4. Centered `Total Cost` label + 16x16 Mode toggle sprite (`widgets.png` (0/16, 146))
+        // 4. Centered `Total Cost` label + Mode toggle sprite (`widgets.png` (0/16, 146))
         let total_lbl = tr(host, "bom.total_cost", "Total Cost");
-        let tw = draw.text_width(&total_lbl);
-        draw.text(&total_lbl, [(bom.raw_header_pos[0] - tw / 2.0).floor(), bom.raw_header_pos[1]], 0xFFFFFFFF, true);
+        draw_centered_scaled(draw, &total_lbl, bom.raw_header_pos[0], bom.raw_header_pos[1], scale, 0xFFFFFFFF);
 
         let mode_u = if bom.crafting_mode { 16.0 } else { 0.0 };
         let mode_tint = if rect_contains(bom.crafting_mode_button, mx, my) { Some(0xFF8099FF) } else { None };
@@ -1365,16 +1490,24 @@ fn draw_bom_screen(
             } else {
                 format_count(item.count)
             };
-            draw_item_with_label(host, draw, id_to_key, cache, item, [rect[0], rect[1]], label.as_deref());
+            draw_item_with_label_sized(
+                host,
+                draw,
+                id_to_key,
+                cache,
+                item,
+                [rect[0], rect[1]],
+                rect[2],
+                label.as_deref(),
+            );
         }
 
         // 5. Centered `Leftovers` row below Total Cost
         if let Some(pos) = bom.leftover_header_pos {
             let left_lbl = tr(host, "materials.leftovers", "Leftovers");
-            let lw = draw.text_width(&left_lbl);
-            draw.text(&left_lbl, [(pos[0] - lw / 2.0).floor(), pos[1]], 0xFFFFFFFF, true);
+            draw_centered_scaled(draw, &left_lbl, pos[0], pos[1], scale, 0xFFFFFFFF);
             for (rect, item) in &bom.leftover_slots {
-                draw_item_entry(host, draw, id_to_key, cache, item, [rect[0], rect[1]]);
+                draw_item_entry_sized(host, draw, id_to_key, cache, item, [rect[0], rect[1]], rect[2]);
             }
         }
     }

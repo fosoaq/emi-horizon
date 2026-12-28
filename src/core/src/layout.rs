@@ -322,6 +322,7 @@ pub struct BomEdgeLayout {
 #[derive(Clone, Debug, PartialEq)]
 pub struct BomLayout {
     pub is_empty: bool,
+    pub zoom_scale: f32,
     pub center: [f32; 2],
     pub back_button: [f32; 4],
     pub reset_button: Option<[f32; 4]>,
@@ -1531,6 +1532,7 @@ fn compute_bom_layout(
 
     let center_x = (screen_w / 2.0 + opts.bom_pan[0]).floor();
     let center_y = (screen_h / 2.0 + opts.bom_pan[1]).floor();
+    let zoom_scale = (1.0 + (opts.bom_zoom.clamp(-3, 3) as f32) * 0.2).clamp(0.5, 1.8);
 
     let Some(recipe) = recipe else {
         return ScreenLayout {
@@ -1556,6 +1558,7 @@ fn compute_bom_layout(
             recipes: Vec::new(),
             bom: Some(BomLayout {
                 is_empty: true,
+                zoom_scale,
                 center: [center_x, center_y],
                 back_button,
                 reset_button: None,
@@ -1593,7 +1596,7 @@ fn compute_bom_layout(
     let ideal_batch = bom_report.map_or(batches, |r| r.ideal_batch);
     let batch_text = format!("x{batches}");
 
-    let zoom_scale = (1.0 + (opts.bom_zoom.clamp(-3, 3) as f32) * 0.2).clamp(0.5, 1.8);
+    let icon_size = (16.0 * zoom_scale).round().clamp(8.0, 28.0);
     let max_tree_depth = 5usize;
     let tree_units = bom_report.map(|r| subtree_units(&r.tree, max_tree_depth, 0)).unwrap_or(1);
     let levels = bom_report.map(|r| subtree_depth(&r.tree, max_tree_depth, 0)).unwrap_or(1).max(1);
@@ -1604,9 +1607,10 @@ fn compute_bom_layout(
     // Exact `BoMScreen.java:85`: `offY = height / -3`, so root starts near top sixth and tree grows downward.
     // On compact screens (e.g. 240px high at GUI scale 3), auto-fit vertically so `Total Cost` stays visible by default.
     let default_root_cy = (screen_h / 6.0).floor().max(22.0);
-    let cost_offset_from_root = ((levels - 1) as f32 * row_step + 44.0).floor();
+    let cost_offset_from_root = ((levels - 1) as f32 * row_step + (44.0 * zoom_scale).round()).floor();
     let has_leftovers = bom_report.is_some_and(|r| !r.leftovers.is_empty());
-    let needed_below = cost_offset_from_root + if has_leftovers { 62.0 } else { 22.0 };
+    let needed_below =
+        cost_offset_from_root + if has_leftovers { (62.0 * zoom_scale).round() } else { (22.0 * zoom_scale).round() };
     let auto_root_cy = if default_root_cy + needed_below > screen_h - 6.0 {
         (screen_h - 6.0 - needed_below).max(20.0).floor()
     } else {
@@ -1638,24 +1642,29 @@ fn compute_bom_layout(
         }
     }
 
-    // Batch count `xN` right beside root node (`BoMScreen.java:103-105`), plus subtle `-`/`+` click rects.
-    let bw = (batch_text.len() as f32 * 6.0 + 12.0).max(24.0);
-    let batch_label_rect = [root_slot[0] + root_slot[2] + 6.0, root_slot[1] + 1.0, bw, 20.0];
-    let batch_label_pos = [batch_label_rect[0] + 6.0, batch_label_rect[1] + 6.0];
+    // Batch count `xN` right beside root node (`BoMScreen.java:103-105`), scaled with zoom.
+    let bw = ((batch_text.len() as f32 * 6.0 + 12.0) * zoom_scale).max(24.0 * zoom_scale).round();
+    let bh = (20.0 * zoom_scale).round().max(12.0);
+    let batch_gap = (6.0 * zoom_scale).round().max(2.0);
+    let batch_label_rect =
+        [root_slot[0] + root_slot[2] + batch_gap, root_slot[1] + ((root_slot[3] - bh) / 2.0).floor(), bw, bh];
+    let batch_label_pos =
+        [batch_label_rect[0] + batch_gap, batch_label_rect[1] + ((bh - 8.0 * zoom_scale) / 2.0).floor()];
     let batch_minus = [0.0; 4];
     let batch_plus = [0.0; 4];
 
-    // `Total Cost` row below the tree (`BoMScreen.java:126-156`) + 16x16 Mode toggle icon right beside title.
+    // `Total Cost` row below the tree (`BoMScreen.java:126-156`) + Mode toggle icon right beside title.
     let cost_y = (root_cy + cost_offset_from_root).floor();
-    let raw_header_pos = [center_x, cost_y - 16.0];
-    let crafting_mode_button = [center_x + 30.0, cost_y - 20.0, 16.0, 16.0];
+    let raw_header_pos = [center_x, cost_y - (16.0 * zoom_scale).round()];
+    let crafting_mode_button =
+        [center_x + (30.0 * zoom_scale).round(), cost_y - (20.0 * zoom_scale).round(), icon_size, icon_size];
 
     let mut raw_slots = Vec::new();
     let mut raw_done = Vec::new();
     if let Some(report) = bom_report {
-        let step = 24.0;
+        let step = (24.0 * zoom_scale).round().max(icon_size + 4.0);
         let total_w =
-            if report.raw_costs.is_empty() { 0.0 } else { (report.raw_costs.len() as f32 - 1.0) * step + 16.0 };
+            if report.raw_costs.is_empty() { 0.0 } else { (report.raw_costs.len() as f32 - 1.0) * step + icon_size };
         let start_x = (center_x - total_w / 2.0).floor();
         for (i, (item, needed)) in report.raw_costs.iter().enumerate() {
             let missing_for_key = report
@@ -1666,7 +1675,7 @@ fn compute_bom_layout(
                 .unwrap_or(0);
             let done = needed.saturating_sub(missing_for_key);
             let sx = start_x + i as f32 * step;
-            raw_slots.push(([sx, cost_y, 16.0, 16.0], item.clone()));
+            raw_slots.push(([sx, cost_y, icon_size, icon_size], item.clone()));
             raw_done.push(done);
         }
     }
@@ -1676,14 +1685,14 @@ fn compute_bom_layout(
     let mut leftover_slots = Vec::new();
     if let Some(report) = bom_report {
         if !report.leftovers.is_empty() {
-            let ly = cost_y + 40.0;
-            leftover_header_pos = Some([center_x, ly - 16.0]);
-            let step = 24.0;
-            let total_w = (report.leftovers.len() as f32 - 1.0) * step + 16.0;
+            let ly = cost_y + (40.0 * zoom_scale).round();
+            leftover_header_pos = Some([center_x, ly - (16.0 * zoom_scale).round()]);
+            let step = (24.0 * zoom_scale).round().max(icon_size + 4.0);
+            let total_w = (report.leftovers.len() as f32 - 1.0) * step + icon_size;
             let start_x = (center_x - total_w / 2.0).floor();
             for (i, (item, _)) in report.leftovers.iter().enumerate() {
                 let sx = start_x + i as f32 * step;
-                leftover_slots.push(([sx, ly, 16.0, 16.0], item.clone()));
+                leftover_slots.push(([sx, ly, icon_size, icon_size], item.clone()));
             }
         }
     }
@@ -1711,6 +1720,7 @@ fn compute_bom_layout(
         recipes: Vec::new(),
         bom: Some(BomLayout {
             is_empty: false,
+            zoom_scale,
             center: [center_x, center_y],
             back_button,
             reset_button,
