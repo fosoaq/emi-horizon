@@ -356,7 +356,7 @@ fn tokenize(input: &str) -> Vec<String> {
 
 // ---- Zero-dependency lightweight regex matcher (supports ^, $, ., *, +, ?, [...], \d/\w/\s, |) ----
 
-fn regex_search(pattern: &str, text: &str) -> bool {
+pub fn regex_search(pattern: &str, text: &str) -> bool {
     let text_chars: Vec<char> = text.chars().collect();
     for branch in split_top_level_alternation(pattern) {
         let (anchored_start, body) = match branch.strip_prefix('^') {

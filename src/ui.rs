@@ -290,6 +290,43 @@ fn format_count(count: u32) -> Option<String> {
     }
 }
 
+fn draw_item_entry_sized(
+    host: &dyn ClientHost,
+    draw: &mut dyn DrawContext,
+    id_to_key: &HashMap<String, ItemKey>,
+    cache: &HashMap<StackKey, ItemStack>,
+    entry: &ItemEntry,
+    pos: [f32; 2],
+    size: f32,
+) {
+    let label = format_count(entry.count);
+    draw_item_with_label_sized(host, draw, id_to_key, cache, entry, pos, size, label.as_deref());
+}
+
+fn draw_item_with_label_sized(
+    host: &dyn ClientHost,
+    draw: &mut dyn DrawContext,
+    id_to_key: &HashMap<String, ItemKey>,
+    cache: &HashMap<StackKey, ItemStack>,
+    entry: &ItemEntry,
+    pos: [f32; 2],
+    size: f32,
+    label: Option<&str>,
+) {
+    let Some(stack) = resolve_item_stack(host, id_to_key, cache, entry) else {
+        return;
+    };
+    if (size - 16.0).abs() < 0.25 {
+        draw.gui_draw_item_with(&stack, pos, label);
+    } else {
+        draw.item_stack(&stack, pos, size);
+        if let Some(text) = label {
+            let tw = draw.text_width(text);
+            draw.text(text, [(pos[0] + size - tw + 1.0).floor(), (pos[1] + size - 7.0).floor()], 0xFFFFFFFF, true);
+        }
+    }
+}
+
 fn draw_item_entry(
     host: &dyn ClientHost,
     draw: &mut dyn DrawContext,
@@ -298,11 +335,7 @@ fn draw_item_entry(
     entry: &ItemEntry,
     pos: [f32; 2],
 ) {
-    let Some(stack) = resolve_item_stack(host, id_to_key, cache, entry) else {
-        return;
-    };
-    let label = format_count(entry.count);
-    draw.gui_draw_item_with(&stack, pos, label.as_deref());
+    draw_item_entry_sized(host, draw, id_to_key, cache, entry, pos, 16.0);
 }
 
 fn draw_item_with_label(
@@ -314,10 +347,7 @@ fn draw_item_with_label(
     pos: [f32; 2],
     label: Option<&str>,
 ) {
-    let Some(stack) = resolve_item_stack(host, id_to_key, cache, entry) else {
-        return;
-    };
-    draw.gui_draw_item_with(&stack, pos, label);
+    draw_item_with_label_sized(host, draw, id_to_key, cache, entry, pos, 16.0, label);
 }
 
 pub fn cycling_stack(stacks: &[ItemEntry], cycle_tick: usize) -> Option<&ItemEntry> {
@@ -1378,7 +1408,7 @@ fn draw_bom_node(
         };
         draw_rect_outline(draw, node.rect, color);
         if let (Some(pos), Some(icon_id)) = (node.category_icon_pos, &node.recipe_icon) {
-            draw_item_entry(host, draw, id_to_key, cache, &ItemEntry::plain(icon_id), pos);
+            draw_item_entry_sized(host, draw, id_to_key, cache, &ItemEntry::plain(icon_id), pos, node.icon_size);
         }
     } else if hovered {
         draw_rect_outline(
@@ -1389,7 +1419,7 @@ fn draw_bom_node(
     }
 
     let lbl = format_count(node.needed);
-    draw_item_with_label(host, draw, id_to_key, cache, &node.item, node.item_pos, lbl.as_deref());
+    draw_item_with_label_sized(host, draw, id_to_key, cache, &node.item, node.item_pos, node.icon_size, lbl.as_deref());
 }
 
 /// Build full vanilla item tooltips via `host.item_resource_tooltip` (enchantments, potion effects,
@@ -1645,4 +1675,164 @@ pub fn draw_recipe_tooltip(
     if !lines.is_empty() {
         let _ = draw.gui_tooltip(&lines, mouse);
     }
+}
+
+fn format_effect_duration(ticks: i32) -> String {
+    if ticks < 0 {
+        return "∞".to_owned();
+    }
+    let total_secs = ticks / 20;
+    let mins = total_secs / 60;
+    let secs = total_secs % 60;
+    format!("{mins}:{secs:02}")
+}
+
+fn effect_display_name(host: &dyn ClientHost, id: &str, amplifier: i32) -> String {
+    let (ns, path) = id.split_once(':').unwrap_or(("minecraft", id));
+    let base = host.translate(&format!("effect.{ns}.{path}")).unwrap_or_else(|| path.replace('_', " "));
+    if (1..=9).contains(&amplifier) {
+        let level = amplifier + 1;
+        let roman = match level {
+            2 => "II",
+            3 => "III",
+            4 => "IV",
+            5 => "V",
+            6 => "VI",
+            7 => "VII",
+            8 => "VIII",
+            9 => "IX",
+            10 => "X",
+            _ => "",
+        };
+        let suffix = host.translate(&format!("enchantment.level.{level}")).unwrap_or_else(|| roman.to_owned());
+        format!("{base} {suffix}")
+    } else {
+        base
+    }
+}
+
+fn effect_sprite_name(id: &str) -> String {
+    match id.split_once(':') {
+        None => format!("mob_effect/{id}"),
+        Some(("minecraft", path)) => format!("mob_effect/{path}"),
+        Some((ns, path)) => format!("{ns}:mob_effect/{path}"),
+    }
+}
+
+fn compute_top_effect_cards(
+    host: &dyn ClientHost,
+    screen_id: &str,
+    container_rect: [f32; 4],
+) -> Vec<([f32; 4], String, String, String, bool)> {
+    let is_player_inv = screen_id == "creative"
+        || (screen_id == "inventory" && host.current_screen().is_some_and(|s| s.menu.is_none()));
+    if !is_player_inv {
+        return Vec::new();
+    }
+    let Some(player) = host.local_player() else {
+        return Vec::new();
+    };
+    let Some(living) = host.living(player.entity()) else {
+        return Vec::new();
+    };
+    let Some(effects) = living.effects(host) else {
+        return Vec::new();
+    };
+    let shown: Vec<_> = effects.into_iter().filter(|e| e.show_icon).collect();
+    if shown.is_empty() {
+        return Vec::new();
+    }
+    let size = shown.len() as i32;
+    let wide = size == 1;
+    let bg_w = container_rect[2].round() as i32;
+    let mut y = container_rect[1].round() as i32 - 34;
+    if screen_id == "creative" {
+        y -= 28;
+    }
+    let y = y.max(2);
+    let x_off = if wide {
+        122
+    } else if size > 5 {
+        ((bg_w - 32) / (size - 1)).max(12)
+    } else {
+        34
+    };
+    let card_w = if wide { 120 } else { 32 };
+    let total_w = (size - 1) * x_off + card_w;
+    let mut x = container_rect[0].round() as i32 + (bg_w - total_w) / 2;
+
+    let mut out = Vec::with_capacity(shown.len());
+    for eff in shown {
+        let id = eff.id.id(host);
+        let name = effect_display_name(host, &id, eff.amplifier);
+        let dur = format_effect_duration(eff.duration);
+        let sprite = effect_sprite_name(&id);
+        out.push(([x as f32, y as f32, card_w as f32, 32.0], name, dur, sprite, eff.ambient));
+        x += x_off;
+    }
+    out
+}
+
+/// Render EMI's `EffectLocation::Top` horizontal effect bar above Survival/Creative inventories
+/// (matching `AbstractInventoryScreenMixin.emi$drawCenteredEffects`). Returns the bounding
+/// exclusion rect if any effects were drawn.
+pub(crate) fn draw_top_mob_effects(
+    host: &dyn ClientHost,
+    draw: &mut dyn DrawContext,
+    screen_id: &str,
+    container_rect: [f32; 4],
+) -> Option<[f32; 4]> {
+    let cards = compute_top_effect_cards(host, screen_id, container_rect);
+    if cards.is_empty() {
+        return None;
+    }
+    let wide = cards.len() == 1;
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+
+    for (rect, name, dur, sprite, ambient) in &cards {
+        let [x, y, w, h] = *rect;
+        min_x = min_x.min(x);
+        min_y = min_y.min(y);
+        max_x = max_x.max(x + w);
+        max_y = max_y.max(y + h);
+
+        let bg = if *ambient {
+            "gui/sprites/container/inventory/effect_background_ambient"
+        } else {
+            "gui/sprites/container/inventory/effect_background"
+        };
+        draw.gui_nine_slice(bg, *rect, u32::MAX);
+        draw.sprite(sprite, [0.0, 0.0, 18.0, 18.0], [x + 7.0, y + 7.0, 18.0, 18.0], None);
+        if wide {
+            draw_left_clipped(draw, name, [x + 32.0, y + 7.0], w - 38.0, 0xFFFFFFFF, true);
+            draw_left_clipped(draw, dur, [x + 32.0, y + 17.0], w - 38.0, 0xFF7F7F7F, true);
+        }
+    }
+    Some([min_x, min_y, max_x - min_x, max_y - min_y])
+}
+
+/// Draw hover tooltip for compact `EffectLocation::Top` status effect cards.
+pub(crate) fn draw_top_mob_effects_tooltip(
+    host: &dyn ClientHost,
+    draw: &mut dyn DrawContext,
+    screen_id: &str,
+    container_rect: [f32; 4],
+    mouse: [f32; 2],
+) -> bool {
+    let cards = compute_top_effect_cards(host, screen_id, container_rect);
+    if cards.len() <= 1 {
+        return false;
+    }
+    let [mx, my] = mouse;
+    for (rect, name, dur, _, _) in cards.iter().rev() {
+        if rect_contains(*rect, mx, my) {
+            let lines = vec![Text::literal(name.clone()), styled_text(dur.clone(), "gray", false)];
+            let _ = draw.gui_tooltip(&lines, [mx, my.max(16.0)]);
+            return true;
+        }
+    }
+    false
 }

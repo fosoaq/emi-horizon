@@ -208,6 +208,41 @@ impl ChessBoard {
         false
     }
 
+    /// Click square `sq` in multiplayer mode for `my_side`. Returns `Some((from, to))` when a move
+    /// is executed (no AI reply is played).
+    pub fn click_square_multiplayer(&mut self, sq: usize, my_side: Side) -> Option<(usize, usize)> {
+        if sq >= 64 || self.turn != my_side {
+            return None;
+        }
+        if let Some(sel) = self.selected {
+            if sel == sq {
+                self.selected = None;
+                return None;
+            }
+            if self.legal_moves_from(sel).contains(&sq) {
+                self.apply_move(sel, sq);
+                self.selected = None;
+                return Some((sel, sq));
+            }
+        }
+        if self.squares[sq].is_some_and(|p| p.side == my_side) {
+            self.selected = Some(sq);
+        } else {
+            self.selected = None;
+        }
+        None
+    }
+
+    /// Apply a remote opponent's move received over `emi:chess`.
+    pub fn apply_remote_move(&mut self, from: usize, to: usize) -> bool {
+        if from >= 64 || to >= 64 || !self.legal_moves_from(from).contains(&to) {
+            return false;
+        }
+        self.apply_move(from, to);
+        self.selected = None;
+        true
+    }
+
     fn apply_move(&mut self, from: usize, to: usize) {
         let mut piece = self.squares[from].take();
         if let Some(p) = &mut piece {
