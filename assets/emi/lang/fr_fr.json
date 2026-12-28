@@ -241,5 +241,10 @@
   "emi.config.preset.low_distraction": "Low distraction",
   "emi.config.preset.empty_search_craftable": "Dictionnaire",
   "emi.config.preset.author_binds": "Raccourcis du créateur",
-  "emi.config.preset.defaults": "Défaut"
+  "emi.config.preset.defaults": "Défaut",
+  "emi.bom.total_cost": "Coût total",
+  "emi.bom.welcome": "Bienvenue dans l'arbre de recettes EMI",
+  "emi.bom.no_tree": "Aucun arbre de recettes n'est défini. Cliquez sur le bouton d'arbre d'une recette.",
+  "emi.bom.random_hint": "Ou appuyez sur Ctrl+R pour générer un arbre aléatoire.",
+  "emi.config.reset": "Réinitialiser"
 }

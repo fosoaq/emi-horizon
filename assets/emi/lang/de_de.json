@@ -241,5 +241,10 @@
   "emi.config.preset.low_distraction": "Wenig Ablenkungen",
   "emi.config.preset.empty_search_craftable": "Herstellbar bei leerer Suche",
   "emi.config.preset.author_binds": "Autor-Tastenbelegungen",
-  "emi.config.preset.defaults": "Auf Standardeinstellungen zurücksetzen"
+  "emi.config.preset.defaults": "Auf Standardeinstellungen zurücksetzen",
+  "emi.bom.total_cost": "Gesamtkosten",
+  "emi.bom.welcome": "Willkommen im EMI-Rezeptbaum",
+  "emi.bom.no_tree": "Derzeit ist kein Rezeptbaum festgelegt. Klicke auf die Baum-Schaltfläche eines Rezepts.",
+  "emi.bom.random_hint": "Oder drücke Strg+R, um einen zufälligen Rezeptbaum zu erstellen!",
+  "emi.config.reset": "Zurücksetzen"
 }

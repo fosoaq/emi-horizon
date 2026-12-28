@@ -241,5 +241,10 @@
   "emi.config.preset.low_distraction": "Low distraction",
   "emi.config.preset.empty_search_craftable": "Empty search craftables",
   "emi.config.preset.author_binds": "Extended binds",
-  "emi.config.preset.defaults": "Restore defaults"
+  "emi.config.preset.defaults": "Restore defaults",
+  "emi.bom.total_cost": "Costo totale",
+  "emi.bom.welcome": "Benvenuto nell'albero ricette di EMI",
+  "emi.bom.no_tree": "Nessun albero ricette impostato. Fai clic sul pulsante dell'albero in una ricetta.",
+  "emi.bom.random_hint": "Oppure premi Ctrl+R per generare un albero casuale.",
+  "emi.config.reset": "Ripristina"
 }

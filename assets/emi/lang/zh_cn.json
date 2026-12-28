@@ -241,5 +241,10 @@
   "emi.config.preset.low_distraction": "减少分心",
   "emi.config.preset.empty_search_craftable": "未搜索时显示可合成物品",
   "emi.config.preset.author_binds": "作者用的热键",
-  "emi.config.preset.defaults": "重置"
+  "emi.config.preset.defaults": "重置",
+  "emi.bom.total_cost": "总成本",
+  "emi.bom.welcome": "欢迎使用 EMI 配方树",
+  "emi.bom.no_tree": "当前未设置配方树。请点击任意配方上的配方树按钮。",
+  "emi.bom.random_hint": "或者按 Ctrl+R 生成随机配方树！",
+  "emi.config.reset": "重置"
 }

@@ -241,5 +241,10 @@
   "emi.config.preset.low_distraction": "Bez rozpraszania",
   "emi.config.preset.empty_search_craftable": "Puste szukanie wytwarzalnych",
   "emi.config.preset.author_binds": "Autorskie ustawienia",
-  "emi.config.preset.defaults": "Przywróć domyślne"
+  "emi.config.preset.defaults": "Przywróć domyślne",
+  "emi.bom.total_cost": "Łączny koszt",
+  "emi.bom.welcome": "Witamy w drzewie przepisów EMI",
+  "emi.bom.no_tree": "Nie ustawiono drzewa przepisów. Kliknij przycisk drzewa na dowolnym przepisie.",
+  "emi.bom.random_hint": "Lub naciśnij Ctrl+R, aby wygenerować losowe drzewo przepisów.",
+  "emi.config.reset": "Resetuj"
 }

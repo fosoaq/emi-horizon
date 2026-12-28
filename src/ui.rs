@@ -1,13 +1,14 @@
-//! Unified EMI Renderer: SidebarManager (4 sides, 7 types, 3 themes, subpanels, search bar,
-//! corner buttons), Inventory Search Highlight / Craft-from-Tree slot overlays, and centered
-//! Recipe Screen & BoM Tree renderer (ported from `EmiScreenManager.java` & `RecipeScreen.java`, MIT).
+//! Pixel-accurate EMI Renderer using upstream MIT EMI texture sheets (`background.png`,
+//! `buttons.png`, `widgets.png`, `dash.png`, `grid.png`, `pieces.png`), ported 1:1 from
+//! `EmiRenderHelper.java`, `EmiScreenManager.java`, `RecipeScreen.java`, and `BoMScreen.java`
+//! (https://github.com/emilyploszaj/emi, MIT).
 
 use std::collections::{HashMap, HashSet};
 
 use emi_core::bom::{
     BomReport, CraftState, DefaultRecipes, SyntheticFavorite, can_craft_recipe, compute_cost_per_batch, missing_slots,
 };
-use emi_core::chess::ChessBoard;
+use emi_core::chess::{ChessBoard, PieceKind, Side};
 use emi_core::config::{EmiConfig, FluidUnit, HelpLevel, SidebarTheme, SidebarType};
 use emi_core::layout::{
     BomLayout, DecorationLayout, HitTarget, RecipeBlockLayout, RecipeScreenState, ScreenLayout, SlotLayout,
@@ -21,23 +22,18 @@ use mod_api::{ClientHost, DrawContext, ItemKey, ItemStack, Text};
 use crate::recipes::{display_name, resolve_item_stack};
 use crate::tr;
 
-// Authentic Minecraft / EMI nine-patch GUI panel colors.
-const PANEL_BG: u32 = 0xFFC6C6C6;
-const PANEL_LIGHT: u32 = 0xFFFFFFFF;
-const PANEL_DARK: u32 = 0xFF555555;
-const PANEL_BORDER: u32 = 0xFF000000;
-const TAB_UNSELECTED_BG: u32 = 0xFFB0B0B0;
-const TAB_UNSELECTED_LIGHT: u32 = 0xFFDDDDDD;
-const BAR_BG: u32 = 0xFF555555;
-const BAR_BORDER_TOP: u32 = 0xFF373737;
-const BAR_BORDER_BOTTOM: u32 = 0xFF8B8B8B;
-const SLOT_BG: u32 = 0xFF8B8B8B;
-const SLOT_SHADOW: u32 = 0xFF373737;
-const SLOT_HIGHLIGHT: u32 = 0xFFFFFFFF;
-const HOVER_TINT: u32 = 0x78FFFFFF;
+pub(crate) const TEX_BACKGROUND: &str = "emi:gui/background";
+pub(crate) const TEX_BUTTONS: &str = "emi:gui/buttons";
+pub(crate) const TEX_WIDGETS: &str = "emi:gui/widgets";
+pub(crate) const TEX_CONFIG: &str = "emi:gui/config";
+pub(crate) const TEX_DASH: &str = "emi:gui/dash";
+pub(crate) const TEX_GRID: &str = "emi:gui/grid";
+pub(crate) const TEX_PIECES: &str = "emi:gui/pieces";
+
+const HOVER_TINT: u32 = 0x80FFFFFF;
 const MISSING_TINT: u32 = 0x68FF2A2A;
-const BACKDROP_TOP: u32 = 0xB8101010;
-const BACKDROP_BOTTOM: u32 = 0xC8101010;
+const BACKDROP_TOP: u32 = 0xC0101010;
+const BACKDROP_BOTTOM: u32 = 0xD0101010;
 
 /// Data slices backing each `SidebarType` for rendering and tooltips.
 pub struct SidebarData<'a> {
@@ -54,6 +50,7 @@ pub struct SidebarData<'a> {
     pub search_focused: bool,
     pub search_highlight: bool,
     pub drag_fav_from: Option<usize>,
+    pub tick: u64,
 }
 
 impl<'a> SidebarData<'a> {
@@ -88,60 +85,126 @@ impl<'a> SidebarData<'a> {
     }
 }
 
-/// Draw an authentic Minecraft / EMI beveled panel frame.
-pub(crate) fn draw_bevel_panel(draw: &mut dyn DrawContext, [x, y, w, h]: [f32; 4]) {
-    draw.fill([x + 1.0, y, w - 2.0, 1.0], PANEL_BORDER);
-    draw.fill([x + 1.0, y + h - 1.0, w - 2.0, 1.0], PANEL_BORDER);
-    draw.fill([x, y + 1.0, 1.0, h - 2.0], PANEL_BORDER);
-    draw.fill([x + w - 1.0, y + 1.0, 1.0, h - 2.0], PANEL_BORDER);
-    draw.fill([x + 1.0, y + 1.0, w - 2.0, h - 2.0], PANEL_BG);
-    draw.fill([x + 1.0, y + 1.0, w - 3.0, 2.0], PANEL_LIGHT);
-    draw.fill([x + 1.0, y + 1.0, 2.0, h - 3.0], PANEL_LIGHT);
-    draw.fill([x + 2.0, y + h - 3.0, w - 3.0, 2.0], PANEL_DARK);
-    draw.fill([x + w - 3.0, y + 2.0, 2.0, h - 3.0], PANEL_DARK);
-    draw.fill([x + w - 3.0, y + 1.0, 2.0, 2.0], PANEL_BG);
-    draw.fill([x + 1.0, y + h - 3.0, 2.0, 2.0], PANEL_BG);
+/// Exact port of `EmiRenderHelper.drawNinePatch` (`EmiRenderHelper.java:52-69`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_nine_patch(
+    draw: &mut dyn DrawContext,
+    tex: &str,
+    [x, y, w, h]: [f32; 4],
+    u: f32,
+    v: f32,
+    corner: f32,
+    center: f32,
+) -> bool {
+    let cor = corner;
+    let cen = center;
+    let corcen = cor + cen;
+    let iw = (w - cor * 2.0).max(0.0);
+    let ih = (h - cor * 2.0).max(0.0);
+    let coriw = cor + iw;
+    let corih = cor + ih;
+
+    let ok = draw.sprite(tex, [u, v, cor, cor], [x, y, cor, cor], None);
+    if !ok {
+        return false;
+    }
+    if iw > 0.0 {
+        draw.sprite(tex, [u + cor, v, cen, cor], [x + cor, y, iw, cor], None);
+        draw.sprite(tex, [u + cor, v + corcen, cen, cor], [x + cor, y + corih, iw, cor], None);
+    }
+    draw.sprite(tex, [u + corcen, v, cor, cor], [x + coriw, y, cor, cor], None);
+    if ih > 0.0 {
+        draw.sprite(tex, [u, v + cor, cor, cen], [x, y + cor, cor, ih], None);
+        draw.sprite(tex, [u + corcen, v + cor, cor, cen], [x + coriw, y + cor, cor, ih], None);
+    }
+    if iw > 0.0 && ih > 0.0 {
+        draw.sprite(tex, [u + cor, v + cor, cen, cen], [x + cor, y + cor, iw, ih], None);
+    }
+    draw.sprite(tex, [u, v + corcen, cor, cor], [x, y + corih, cor, cor], None);
+    draw.sprite(tex, [u + corcen, v + corcen, cor, cor], [x + coriw, y + corih, cor, cor], None);
+    true
 }
 
-fn draw_tab(draw: &mut dyn DrawContext, [x, y, w, h]: [f32; 4], selected: bool) {
-    let bg = if selected { PANEL_BG } else { TAB_UNSELECTED_BG };
-    let light = if selected { PANEL_LIGHT } else { TAB_UNSELECTED_LIGHT };
-    let visible_h = if selected { h } else { h - 3.0 };
+/// Draw a `SizedButtonWidget` sprite from `emi:gui/buttons` (`SizedButtonWidget.java:53-70`).
+pub(crate) fn draw_sized_button(
+    draw: &mut dyn DrawContext,
+    rect: [f32; 4],
+    u: f32,
+    base_v: f32,
+    active: bool,
+    hovered: bool,
+) -> bool {
+    let h = rect[3];
+    let v = if !active {
+        base_v + h * 2.0
+    } else if hovered {
+        base_v + h
+    } else {
+        base_v
+    };
+    draw.sprite(TEX_BUTTONS, [u, v, rect[2], h], rect, None)
+}
 
-    draw.fill([x + 1.0, y, w - 2.0, 1.0], PANEL_BORDER);
-    draw.fill([x, y + 1.0, 1.0, visible_h - 1.0], PANEL_BORDER);
-    draw.fill([x + w - 1.0, y + 1.0, 1.0, visible_h - 1.0], PANEL_BORDER);
-    draw.fill([x + 1.0, y + 1.0, w - 2.0, visible_h - 1.0], bg);
-    draw.fill([x + 1.0, y + 1.0, w - 3.0, 2.0], light);
-    draw.fill([x + 1.0, y + 1.0, 2.0, visible_h - 2.0], light);
-    draw.fill([x + w - 3.0, y + 2.0, 2.0, visible_h - 2.0], PANEL_DARK);
-
-    if selected {
-        draw.fill([x + 1.0, y + h - 3.0, w - 2.0, 3.0], PANEL_BG);
-        draw.fill([x + 1.0, y + h - 3.0, 2.0, 3.0], PANEL_LIGHT);
-        draw.fill([x + w - 3.0, y + h - 3.0, 2.0, 3.0], PANEL_DARK);
+/// Exact `SidebarType.u` / `v` in `widgets.png` (`SidebarType.java:8-15`).
+fn sidebar_type_uv(kind: SidebarType) -> (f32, f32) {
+    match kind {
+        SidebarType::Index => (0.0, 146.0),
+        SidebarType::Craftables => (16.0, 146.0),
+        SidebarType::Favorites => (32.0, 146.0),
+        SidebarType::Chess => (48.0, 146.0),
+        SidebarType::CraftHistory => (64.0, 146.0),
+        SidebarType::LookupHistory => (80.0, 146.0),
+        SidebarType::Empty => (96.0, 146.0),
+        SidebarType::None => (0.0, 0.0),
     }
 }
 
-fn draw_inset_bar(draw: &mut dyn DrawContext, [x, y, w, h]: [f32; 4]) {
-    draw.fill([x, y, w, 1.0], BAR_BORDER_TOP);
-    draw.fill([x, y, 1.0, h], BAR_BORDER_TOP);
-    draw.fill([x, y + h - 1.0, w, 1.0], BAR_BORDER_BOTTOM);
-    draw.fill([x + w - 1.0, y, 1.0, h], BAR_BORDER_BOTTOM);
-    draw.fill([x + 1.0, y + 1.0, w - 2.0, h - 2.0], BAR_BG);
-}
-
-fn draw_slot_frame(draw: &mut dyn DrawContext, [x, y, w, h]: [f32; 4], large: bool) {
-    if !large && draw.sprite("gui/sprites/container/slot", [0.0, 0.0, 18.0, 18.0], [x, y, w, h], None) {
+/// Draw an EMI `widgets.png` slot (18x18 normal or 26x26 large output slot).
+fn draw_emi_slot(draw: &mut dyn DrawContext, rect: [f32; 4], large: bool) {
+    let src = if large { [18.0, 0.0, 26.0, 26.0] } else { [0.0, 0.0, 18.0, 18.0] };
+    if draw.sprite(TEX_WIDGETS, src, rect, None) {
         return;
     }
-    draw.fill([x, y, w, 1.0], SLOT_SHADOW);
-    draw.fill([x, y, 1.0, h], SLOT_SHADOW);
-    draw.fill([x + 1.0, y + h - 1.0, w - 1.0, 1.0], SLOT_HIGHLIGHT);
-    draw.fill([x + w - 1.0, y + 1.0, 1.0, h - 1.0], SLOT_HIGHLIGHT);
-    draw.fill([x + 1.0, y + 1.0, w - 2.0, h - 2.0], SLOT_BG);
+    if !large && draw.sprite("gui/sprites/container/slot", [0.0, 0.0, 18.0, 18.0], rect, None) {
+        return;
+    }
+    let [x, y, w, h] = rect;
+    draw.fill([x, y, w, 1.0], 0xFF373737);
+    draw.fill([x, y, 1.0, h], 0xFF373737);
+    draw.fill([x + 1.0, y + h - 1.0, w - 1.0, 1.0], 0xFFFFFFFF);
+    draw.fill([x + w - 1.0, y + 1.0, 1.0, h - 1.0], 0xFFFFFFFF);
+    draw.fill([x + 1.0, y + 1.0, w - 2.0, h - 2.0], 0xFF8B8B8B);
 }
 
+/// Draw an authentic vanilla Minecraft EditBox (`EmiSearchWidget.java` & `ConfigSearch.java`).
+pub(crate) fn draw_edit_box(
+    draw: &mut dyn DrawContext,
+    rect: [f32; 4],
+    text: &str,
+    placeholder: &str,
+    focused: bool,
+    highlight_yellow: bool,
+    tick: u64,
+) {
+    let sprite = if focused { "gui/sprites/widget/text_field_highlighted" } else { "gui/sprites/widget/text_field" };
+    draw.gui_nine_slice(sprite, rect, u32::MAX);
+    if highlight_yellow {
+        // Exact EMI double-click inventory-highlight yellow border.
+        draw_rect_outline(draw, [rect[0] - 1.0, rect[1] - 1.0, rect[2] + 2.0, rect[3] + 2.0], 0xFFFFFF00);
+        draw_rect_outline(draw, rect, 0xFFFFE040);
+    }
+    let text_y = rect[1] + ((rect[3] - 8.0) / 2.0).floor();
+    let max_w = (rect[2] - 8.0).max(12.0);
+    if text.is_empty() && !focused {
+        draw_left_clipped(draw, placeholder, [rect[0] + 4.0, text_y], max_w, 0xFF808080, true);
+    } else {
+        let caret = if focused && (tick / 10) % 2 == 0 { "_" } else { "" };
+        let shown = format!("{text}{caret}");
+        draw_left_clipped(draw, &shown, [rect[0] + 4.0, text_y], max_w, 0xFFE0E0E0, true);
+    }
+}
+
+/// Draw a fallback small vanilla button when a sprite is unavailable (e.g., `Raw` button).
 pub(crate) fn draw_small_button(draw: &mut dyn DrawContext, rect: [f32; 4], label: &str, enabled: bool, hovered: bool) {
     let sprite = match (enabled, hovered) {
         (false, _) => "gui/sprites/widget/button_disabled",
@@ -160,73 +223,6 @@ pub(crate) fn draw_small_button(draw: &mut dyn DrawContext, rect: [f32; 4], labe
         0xFFFFFFFF
     };
     draw.text(label, [tx, ty], color, true);
-}
-
-fn draw_check_button(draw: &mut dyn DrawContext, rect: [f32; 4], hovered: bool) {
-    let sprite = if hovered { "gui/sprites/widget/button_highlighted" } else { "gui/sprites/widget/button" };
-    draw.gui_nine_slice(sprite, rect, u32::MAX);
-    let color = if hovered { 0xFF66FF66 } else { 0xFF28CC28 };
-    let x = rect[0] + 3.0;
-    let y = rect[1] + 3.0;
-    draw.fill([x, y + 3.0, 1.0, 2.0], color);
-    draw.fill([x + 1.0, y + 4.0, 2.0, 1.0], color);
-    draw.fill([x + 2.0, y + 3.0, 1.0, 1.0], color);
-    draw.fill([x + 3.0, y + 2.0, 1.0, 1.0], color);
-    draw.fill([x + 4.0, y + 1.0, 1.0, 1.0], color);
-    draw.fill([x + 5.0, y, 1.0, 1.0], color);
-}
-
-/// Draw a pixel gear icon inside the bottom-left 20x20 EMI Config button.
-fn draw_gear_button(draw: &mut dyn DrawContext, rect: [f32; 4], hovered: bool) {
-    let sprite = if hovered { "gui/sprites/widget/button_highlighted" } else { "gui/sprites/widget/button" };
-    draw.gui_nine_slice(sprite, rect, u32::MAX);
-    let c = if hovered { 0xFFFFFFA0 } else { 0xFFE8E8E8 };
-    let cx = rect[0] + (rect[2] / 2.0).floor();
-    let cy = rect[1] + (rect[3] / 2.0).floor();
-    // Outer ring + 8 teeth + hollow center
-    draw.fill([cx - 3.0, cy - 3.0, 7.0, 7.0], c);
-    draw.fill([cx - 1.0, cy - 5.0, 3.0, 2.0], c);
-    draw.fill([cx - 1.0, cy + 4.0, 3.0, 2.0], c);
-    draw.fill([cx - 5.0, cy - 1.0, 2.0, 3.0], c);
-    draw.fill([cx + 4.0, cy - 1.0, 2.0, 3.0], c);
-    draw.fill([cx - 4.0, cy - 4.0, 2.0, 2.0], c);
-    draw.fill([cx + 3.0, cy - 4.0, 2.0, 2.0], c);
-    draw.fill([cx - 4.0, cy + 3.0, 2.0, 2.0], c);
-    draw.fill([cx + 3.0, cy + 3.0, 2.0, 2.0], c);
-    draw.fill([cx - 1.0, cy - 1.0, 3.0, 3.0], 0xFF404040);
-}
-
-/// Draw the 12x12 Default Recipe star/tree button (`RecipeDefaultButtonWidget`).
-fn draw_default_button(draw: &mut dyn DrawContext, rect: [f32; 4], is_default: bool, hovered: bool) {
-    let sprite = if hovered { "gui/sprites/widget/button_highlighted" } else { "gui/sprites/widget/button" };
-    draw.gui_nine_slice(sprite, rect, u32::MAX);
-    let c = if is_default {
-        0xFFFFD84D
-    } else if hovered {
-        0xFFFFFFFF
-    } else {
-        0xFFA8A8A8
-    };
-    let cx = rect[0] + 5.0;
-    let cy = rect[1] + 2.0;
-    // Crisp pixel star / diamond badge (6x7)
-    draw.fill([cx, cy, 2.0, 8.0], c);
-    draw.fill([cx - 3.0, cy + 3.0, 8.0, 2.0], c);
-    draw.fill([cx - 1.0, cy + 2.0, 4.0, 4.0], c);
-}
-
-fn draw_shapeless_icon(draw: &mut dyn DrawContext, [x, y, _, _]: [f32; 4]) {
-    let c = 0xFF4C4C4C;
-    draw.fill([x + 1.0, y + 2.0, 3.0, 1.0], c);
-    draw.fill([x + 4.0, y + 3.0, 1.0, 1.0], c);
-    draw.fill([x + 5.0, y + 4.0, 1.0, 1.0], c);
-    draw.fill([x + 6.0, y + 5.0, 3.0, 1.0], c);
-    draw.fill([x + 7.0, y + 4.0, 1.0, 3.0], c);
-    draw.fill([x + 1.0, y + 5.0, 3.0, 1.0], c);
-    draw.fill([x + 4.0, y + 4.0, 1.0, 1.0], c);
-    draw.fill([x + 5.0, y + 3.0, 1.0, 1.0], c);
-    draw.fill([x + 6.0, y + 2.0, 3.0, 1.0], c);
-    draw.fill([x + 7.0, y + 1.0, 1.0, 3.0], c);
 }
 
 pub(crate) fn draw_left_clipped(
@@ -307,6 +303,21 @@ fn draw_item_entry(
     draw.gui_draw_item_with(&stack, pos, label.as_deref());
 }
 
+fn draw_item_with_label(
+    host: &dyn ClientHost,
+    draw: &mut dyn DrawContext,
+    id_to_key: &HashMap<String, ItemKey>,
+    cache: &HashMap<StackKey, ItemStack>,
+    entry: &ItemEntry,
+    pos: [f32; 2],
+    label: Option<&str>,
+) {
+    let Some(stack) = resolve_item_stack(host, id_to_key, cache, entry) else {
+        return;
+    };
+    draw.gui_draw_item_with(&stack, pos, label);
+}
+
 pub fn cycling_stack(stacks: &[ItemEntry], cycle_tick: usize) -> Option<&ItemEntry> {
     if stacks.is_empty() {
         return None;
@@ -323,15 +334,55 @@ pub(crate) fn styled_text(content: impl Into<String>, color: &str, italic: bool)
     Text::literal(content.into()).with_style(style)
 }
 
-fn draw_rect_outline(draw: &mut dyn DrawContext, [x, y, w, h]: [f32; 4], color: u32) {
+pub fn push_wrapped_text(out: &mut Vec<Text>, text: &str, max_chars: usize, color: &str, italic: bool) {
+    let limit = max_chars.max(12);
+    let mut line = String::new();
+    let mut line_chars = 0usize;
+    for word in text.split_whitespace() {
+        let wlen = word.chars().count();
+        if line_chars > 0 && line_chars + 1 + wlen > limit {
+            out.push(styled_text(std::mem::take(&mut line), color, italic));
+            line_chars = 0;
+        }
+        if line_chars > 0 {
+            line.push(' ');
+            line_chars += 1;
+        }
+        line.push_str(word);
+        line_chars += wlen;
+    }
+    if !line.is_empty() {
+        out.push(styled_text(line, color, italic));
+    }
+}
+
+pub(crate) fn draw_rect_outline(draw: &mut dyn DrawContext, [x, y, w, h]: [f32; 4], color: u32) {
     draw.fill([x, y, w, 1.0], color);
     draw.fill([x, y + h - 1.0, w, 1.0], color);
     draw.fill([x, y, 1.0, h], color);
     draw.fill([x + w - 1.0, y, 1.0, h], color);
 }
 
-/// Draw inventory slot overlays:
-/// - Search highlight (`EmiSearchWidget.highlight`): dims slots that don't match the query.
+/// Exact EMI page text formatting (`EmiRenderHelper.getPageText`):
+/// tries `"Page X / Y"`, falls back to `"X / Y"`, then `"X"`, then `""`.
+fn page_text_for_width(draw: &dyn DrawContext, page: usize, total: usize, max_w: f32) -> String {
+    let full = format!("Page {page} / {total}");
+    if draw.text_width(&full) <= max_w {
+        return full;
+    }
+    let short = format!("{page} / {total}");
+    if draw.text_width(&short) <= max_w {
+        return short;
+    }
+    let num = format!("{page}");
+    if draw.text_width(&num) <= max_w {
+        return num;
+    }
+    String::new()
+}
+
+/// Draw inventory slot overlays (`EmiScreenManager.renderSlotOverlays`):
+/// - Search highlight (`EmiSearchWidget.highlight`): dims non-matching slots.
 /// - Craft-from-Tree container highlight (`BoM.craftingMode`): highlights needed items in open chests.
 pub fn draw_inventory_overlays(
     host: &dyn ClientHost,
@@ -390,7 +441,8 @@ pub fn draw_inventory_overlays(
     }
 }
 
-/// Render all active EMI sidebars, subpanels, search bar, corner buttons, and optional exclusion debug outlines.
+/// Render all active EMI sidebars, subpanels, search bar, 20x20 corner buttons (`EMI` & `Tree`),
+/// and optional exclusion debug outlines (`EmiScreenManager.drawBackground` + `render`).
 #[allow(clippy::too_many_arguments)]
 pub fn draw_sidebar_manager(
     host: &dyn ClientHost,
@@ -409,40 +461,33 @@ pub fn draw_sidebar_manager(
         draw_one_sidebar(host, draw, cfg, panel, data, id_to_key, cache, mouse);
     }
 
-    // Search bar (`EmiSearchWidget`)
+    // Search bar (`EmiSearchWidget`, exact vanilla EditBox sprite + yellow highlight border)
     if let Some(sb) = layout.search_box {
-        let border = if data.search_highlight {
-            0xFFFFE040
-        } else if data.search_focused {
-            0xFFFFFFFF
-        } else {
-            0xFFA0A0A0
-        };
-        draw_rect_outline(draw, sb, border);
-        draw.fill([sb[0] + 1.0, sb[1] + 1.0, sb[2] - 2.0, sb[3] - 2.0], 0xDD000000);
-        let (text, color) = if data.query.is_empty() && !data.search_focused {
-            (tr(host, "search.placeholder", "Search..."), 0xFF888888)
-        } else if data.search_focused {
-            (format!("{}_", data.query), 0xFFFFFFFF)
-        } else {
-            (data.query.to_owned(), 0xFFE0E0E0)
-        };
-        draw_left_clipped(draw, &text, [sb[0] + 4.0, sb[1] + 5.0], sb[2] - 8.0, color, false);
+        let placeholder = tr(host, "search.placeholder", "Search EMI...");
+        draw_edit_box(draw, sb, data.query, &placeholder, data.search_focused, data.search_highlight, data.tick);
     }
 
-    // Bottom-left Config (`⚙`) and Recipe Tree (`T`) buttons
+    // Exact 20x20 bottom-left `EMI` Config button (`buttons.png` u=204) & Recipe Tree button (`buttons.png` u=184)
     if let Some(r) = layout.config_btn {
-        draw_gear_button(draw, r, rect_contains(r, mx, my));
+        let hov = rect_contains(r, mx, my);
+        if !draw_sized_button(draw, r, 204.0, 0.0, true, hov) {
+            draw_small_button(draw, r, "EMI", true, hov);
+        }
     }
     if let Some(r) = layout.tree_btn {
-        draw_small_button(draw, r, "T", true, rect_contains(r, mx, my));
+        let hov = rect_contains(r, mx, my);
+        if !draw_sized_button(draw, r, 184.0, 0.0, true, hov) {
+            draw_small_button(draw, r, "T", true, hov);
+        }
     }
 
-    // Dev exclusion areas highlight
+    // Dev exclusion areas highlight (`EmiScreenManager.renderExclusionAreas`)
     if cfg.highlight_exclusion_areas {
-        for &ex in exclusions {
-            draw.fill(ex, 0x33FF00FF);
-            draw_rect_outline(draw, ex, 0xCCFF00FF);
+        for p in &layout.panels {
+            draw.fill(p.panel, 0x440000FF);
+        }
+        for (i, &ex) in exclusions.iter().enumerate() {
+            draw.fill(ex, if i == 0 { 0x4400FF00 } else { 0x44FF0000 });
         }
     }
 }
@@ -459,62 +504,114 @@ fn draw_one_sidebar(
     mouse: [f32; 2],
 ) {
     let [mx, my] = mouse;
-    let is_empty_kind = panel.kind == SidebarType::Empty && panel.subpanels.is_empty();
 
-    // Panel backdrop by SidebarTheme
-    if !is_empty_kind {
-        match panel.theme {
-            SidebarTheme::Vanilla => draw_bevel_panel(draw, panel.panel),
-            SidebarTheme::Modern => {
-                draw.fill(panel.panel, 0x90181818);
-                draw_rect_outline(draw, panel.panel, 0x80555555);
+    // 1. Theme backdrop (`EmiScreenManager.SidebarPanel.drawBackground`, lines 1605-1628)
+    match panel.theme {
+        SidebarTheme::Vanilla => {
+            draw_nine_patch(draw, TEX_BACKGROUND, panel.panel, 0.0, 32.0, 8.0, 1.0);
+        }
+        SidebarTheme::Modern => {
+            if !draw.tiled_sprite(TEX_GRID, panel.grid_rect, 36.0, u32::MAX) {
+                draw_modern_checkerboard(draw, panel.grid_rect, panel.columns, panel.rows);
             }
-            SidebarTheme::Transparent => {}
+            for sub in &panel.subpanels {
+                if !draw.tiled_sprite(TEX_GRID, sub.rect, 36.0, u32::MAX) {
+                    draw_modern_checkerboard(draw, sub.rect, panel.columns, sub.rows);
+                }
+            }
+        }
+        SidebarTheme::Transparent => {}
+    }
+
+    // Subpanel dashed dividers (`dash.png`, `EmiScreenManager.java:1626`)
+    for sub in &panel.subpanels {
+        let dash_rect = [sub.rect[0] + 1.0, sub.separator_y, sub.rect[2], 1.0];
+        if !draw.tiled_sprite(TEX_DASH, dash_rect, 6.0, u32::MAX) {
+            let mut sx = sub.rect[0];
+            let end_x = sub.rect[0] + sub.rect[2];
+            while sx < end_x {
+                draw.fill([sx, sub.separator_y, 3.0_f32.min(end_x - sx), 1.0], 0xAAFFFFFF);
+                sx += 6.0;
+            }
         }
     }
 
-    // Header
+    // 2. Header: 16x16 `<`, 16x16 type icon (`widgets.png`), `Page X / Y`, 16x16 `>`, 2px scrollbar
     if let Some(h) = panel.header {
-        if panel.theme == SidebarTheme::Vanilla {
-            draw_inset_bar(draw, h);
-        }
+        let multi = panel.page_count > 1;
         if let Some(r) = panel.prev_btn {
-            draw_small_button(draw, r, "<", panel.page_count > 1, rect_contains(r, mx, my));
+            let hov = rect_contains(r, mx, my);
+            if !draw_sized_button(draw, r, 224.0, 0.0, multi, hov) {
+                draw_small_button(draw, r, "<", multi, hov);
+            }
+        }
+        if let Some(r) = panel.cycle_btn {
+            let hov = rect_contains(r, mx, my);
+            let (u, base_v) = sidebar_type_uv(panel.kind);
+            let v = if hov { base_v + 16.0 } else { base_v };
+            draw.sprite(TEX_WIDGETS, [u, v, 16.0, 16.0], r, None);
         }
         if let Some(r) = panel.next_btn {
-            draw_small_button(draw, r, ">", panel.page_count > 1, rect_contains(r, mx, my));
+            let hov = rect_contains(r, mx, my);
+            if !draw_sized_button(draw, r, 240.0, 0.0, multi, hov) {
+                draw_small_button(draw, r, ">", multi, hov);
+            }
         }
-        let type_name = tr(host, panel.kind.translation_key(), panel.kind.fallback_label());
-        let header_text =
-            if panel.page_count > 1 { format!("{}/{}", panel.page + 1, panel.page_count) } else { type_name };
-        let header_color = if panel.cycle_btn.is_some_and(|r| rect_contains(r, mx, my)) {
-            0xFFFFFF88
-        } else if panel.kind == SidebarType::Favorites {
-            0xFFFFE066
-        } else {
-            0xFFFFFFFF
-        };
-        draw_centered_clipped(draw, &header_text, h[0] + h[2] / 2.0, h[1] + 3.0, (h[2] - 28.0).max(12.0), header_color);
-        if let Some(bar) = panel.scroll_bar {
-            draw.fill([h[0], bar[1], h[2], 2.0], 0x55000000);
-            draw.fill(bar, 0xDDFFFFFF);
+
+        // Exact `SidebarPanel.drawHeader` text centering with left-nudge away from `cycle_btn`
+        let max_text_w = ((panel.columns.saturating_sub(3)) as f32 * 18.0).max(16.0);
+        let text = page_text_for_width(draw, panel.page + 1, panel.page_count, max_text_w);
+        if !text.is_empty() {
+            let mut cx = h[0] + h[2] / 2.0;
+            let max_left = ((panel.columns as f32 - 2.0) * 18.0) / 2.0 - 18.0;
+            let half_w = draw.text_width(&text) / 2.0;
+            if half_w > max_left {
+                cx += half_w - max_left;
+            }
+            draw.text(&text, [(cx - half_w).floor(), panel.grid_rect[1] - 15.0], 0xFFFFFFFF, true);
+        }
+
+        if let (Some(track), Some(bar)) = (panel.scroll_track, panel.scroll_bar) {
+            draw.fill(track, 0x55555555);
+            draw.fill(bar, 0xFFFFFFFF);
         }
     }
 
-    // Main slots
+    // 3. Main grid slots
     draw_sidebar_slot_list(host, draw, cfg, panel.kind, panel.theme, &panel.slots, data, id_to_key, cache, mouse);
 
-    // Subpanels with dashed separator
+    // 4. Subpanel slots
     for sub in &panel.subpanels {
-        let mut sx = sub.rect[0];
-        let end_x = sub.rect[0] + sub.rect[2];
-        while sx < end_x {
-            let dash_w = 4.0_f32.min(end_x - sx);
-            draw.fill([sx, sub.separator_y, dash_w, 1.0], 0xAAFFFFFF);
-            sx += 7.0;
-        }
         draw_sidebar_slot_list(host, draw, cfg, sub.kind, panel.theme, &sub.slots, data, id_to_key, cache, mouse);
     }
+}
+
+fn draw_modern_checkerboard(draw: &mut dyn DrawContext, [gx, gy, _, _]: [f32; 4], cols: usize, rows: usize) {
+    for r in 0..rows {
+        for c in 0..cols {
+            let dark = (r + c) % 2 == 0;
+            draw.fill(
+                [gx + c as f32 * 18.0, gy + r as f32 * 18.0, 18.0, 18.0],
+                if dark { 0x38000000 } else { 0x20000000 },
+            );
+        }
+    }
+}
+
+fn chess_piece_uv(kind: PieceKind, side: Side) -> (f32, f32) {
+    let col = match kind {
+        PieceKind::Pawn => 0.0,
+        PieceKind::Rook => 1.0,
+        PieceKind::Knight => 2.0,
+        PieceKind::Bishop => 3.0,
+        PieceKind::Queen => 4.0,
+        PieceKind::King => 5.0,
+    };
+    let row = match side {
+        Side::Black => 0.0,
+        Side::White => 1.0,
+    };
+    (col * 16.0, row * 16.0)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -552,27 +649,26 @@ fn draw_sidebar_slot_list(
                 0xA0705840
             };
             draw.fill(slot.rect, sq_color);
-        } else {
-            match theme {
-                SidebarTheme::Vanilla => draw_slot_frame(draw, slot.rect, false),
-                SidebarTheme::Modern => {
-                    let dark = ((slot.index) % 2) == 0;
-                    draw.fill(slot.rect, if dark { 0x44000000 } else { 0x28000000 });
+            if let Some(piece) = data.chess.squares.get(slot.index).copied().flatten() {
+                let (u, v) = chess_piece_uv(piece.kind, piece.side);
+                if !draw.sprite(TEX_PIECES, [u, v, 16.0, 16.0], [slot.item_pos[0], slot.item_pos[1], 16.0, 16.0], None)
+                {
+                    draw_item_entry(host, draw, id_to_key, cache, &ItemEntry::plain(piece.item_id()), slot.item_pos);
                 }
-                SidebarTheme::Transparent => {}
             }
+            continue;
+        }
+
+        if theme == SidebarTheme::Vanilla {
+            draw_emi_slot(draw, slot.rect, false);
         }
 
         if let Some(entry) = data.entry_at(kind, slot.index) {
             let key = entry.identity();
 
-            // Index edit mode hidden tint (red) & highlight defaulted (green)
-            if kind == SidebarType::Index {
-                if cfg.edit_mode && data.hidden.contains(&key) {
-                    draw.fill(slot.rect, 0x66FF2222);
-                } else if cfg.highlight_defaulted && data.defaults.has_default_for(&key) {
-                    draw.fill(slot.rect, 0x5522DD22);
-                }
+            // Exact `EmiScreenManager.ScreenSpace.render`: hover highlight UNDER stack
+            if cfg.show_hover_overlay && rect_contains(slot.rect, mx, my) {
+                draw.fill(slot.rect, HOVER_TINT);
             }
 
             // Synthetic BoM crafting step status borders inside Favorites sidebar
@@ -588,20 +684,25 @@ fn draw_sidebar_slot_list(
                     draw_rect_outline(draw, slot.rect, tint | 0xFF000000);
                 }
                 if data.drag_fav_from.is_some() && rect_contains(slot.rect, mx, my) {
-                    draw.fill([slot.rect[0], slot.rect[1], 2.0, slot.rect[3]], 0xFF00E5FF);
+                    draw.fill([slot.rect[0] - 1.0, slot.rect[1], 2.0, slot.rect[3]], 0xFF00FFFF);
                 }
             }
 
             draw_item_entry(host, draw, id_to_key, cache, &entry, slot.item_pos);
 
-            if cfg.show_hover_overlay && rect_contains(slot.rect, mx, my) {
-                draw.fill([slot.rect[0] + 1.0, slot.rect[1] + 1.0, 16.0, 16.0], HOVER_TINT);
+            // Index edit mode hidden tint (red) & highlight defaulted (green)
+            if kind == SidebarType::Index {
+                if cfg.edit_mode && data.hidden.contains(&key) {
+                    draw.fill(slot.rect, 0x33FF0000);
+                } else if cfg.highlight_defaulted && data.defaults.has_default_for(&key) {
+                    draw.fill(slot.rect, 0x3300FF00);
+                }
             }
         }
     }
 }
 
-/// Render hover tooltips for the unified SidebarManager (items, buttons, header cycle).
+/// Render hover tooltips for the unified SidebarManager (items, corner buttons, header type icon).
 #[allow(clippy::too_many_arguments)]
 pub fn draw_sidebar_tooltip(
     host: &dyn ClientHost,
@@ -616,36 +717,37 @@ pub fn draw_sidebar_tooltip(
     let [mx, my] = mouse;
     match hit_test_sidebar_manager(layout, mx, my) {
         SidebarHit::ConfigButton => {
-            let mut lines = vec![Text::literal(tr(host, "config.button", "EMI Configuration"))];
-            push_wrapped_text(
-                &mut lines,
-                &tr(host, "config.button.hint", "Click to configure sidebars, search, binds and presets"),
-                38,
-                "gray",
-                false,
-            );
+            let mut lines = vec![Text::literal(tr(host, "config.button", "EMI Config"))];
+            if cfg.help_level != HelpLevel::None {
+                push_wrapped_text(
+                    &mut lines,
+                    &tr(host, "config.button.hint", "Click to configure sidebars, search, binds and presets"),
+                    38,
+                    "gray",
+                    false,
+                );
+            }
             let _ = draw.gui_tooltip(&lines, mouse);
             true
         }
         SidebarHit::TreeButton => {
-            let mut lines = vec![Text::literal(tr(host, "bom.title", "Recipe Tree"))];
-            push_wrapped_text(
-                &mut lines,
-                &tr(host, "bom.button.hint", "Open the active Recipe Tree (BoM)"),
-                38,
-                "gray",
-                false,
-            );
+            let lines = vec![Text::literal(tr(host, "bom.title", "Recipe Tree"))];
             let _ = draw.gui_tooltip(&lines, mouse);
             true
         }
         SidebarHit::CycleType(side) => {
             if let Some(p) = layout.panel(side) {
                 let name = tr(host, p.kind.translation_key(), p.kind.fallback_label());
-                let lines = vec![
-                    Text::literal(name),
-                    styled_text(tr(host, "sidebar.cycle.hint", "Click to cycle sidebar page"), "gray", false),
-                ];
+                let mut lines = vec![Text::literal(name)];
+                if p.has_multiple_types {
+                    push_wrapped_text(
+                        &mut lines,
+                        &tr(host, "sidebar.cycle.hint", "Left click to cycle sidebar"),
+                        38,
+                        "gray",
+                        false,
+                    );
+                }
                 let _ = draw.gui_tooltip(&lines, mouse);
                 return true;
             }
@@ -672,7 +774,7 @@ pub fn draw_sidebar_tooltip(
                             tr(host, "bom.step.ready", "Tree step (ready to craft, click to fill)")
                         }
                     };
-                    extra.push(styled_text(status, "aqua", false));
+                    push_wrapped_text(&mut extra, &status, 38, "aqua", false);
                 } else if cfg.help_level != HelpLevel::None {
                     let hint = if cheat_on {
                         tr(host, "favorites.cheat_hint", "L: Give stack | R: Give 1 | Favorite key: Remove")
@@ -710,7 +812,7 @@ pub fn draw_sidebar_tooltip(
     }
 }
 
-/// Render the centered EMI Recipe Screen (or BoM view) during `screen_render_foreground`.
+/// Render the centered EMI Recipe Screen or full-screen BoM Screen on `Screen::Mod`.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_recipe_screen(
     host: &dyn ClientHost,
@@ -721,43 +823,54 @@ pub fn draw_recipe_screen(
     id_to_key: &HashMap<String, ItemKey>,
     cache: &HashMap<StackKey, ItemStack>,
     inventory: &HashMap<StackKey, u32>,
-    right_panel_left: Option<f32>,
     mouse: [f32; 2],
     cycle_tick: usize,
+    raw_tick: u64,
+    active_tree_recipe_id: Option<&str>,
 ) {
     let [screen_w, screen_h] = draw.size();
     let [mx, my] = mouse;
 
-    let dim_w = right_panel_left.unwrap_or(screen_w).clamp(0.0, screen_w);
-    if dim_w > 0.0 {
-        draw.fill_gradient([0.0, 0.0, dim_w, screen_h], BACKDROP_TOP, BACKDROP_BOTTOM);
+    // Full-screen `BoMScreen.java`
+    if let Some(bom) = &layout.bom {
+        draw_bom_screen(host, draw, bom, id_to_key, cache, mouse);
+        return;
     }
 
+    // Exact `RecipeScreen.extractRenderState` transparent background over live world (NO inventory behind!)
+    draw.blur_behind();
+    draw.fill_gradient([0.0, 0.0, screen_w, screen_h], BACKDROP_TOP, BACKDROP_BOTTOM);
+
+    // 1. Unselected top category tabs (`background.png` 9-patch u=18, v=0, corner=4, center=1)
     for tab in layout.tabs.iter().filter(|t| !t.selected) {
-        draw_tab(draw, tab.rect, false);
+        draw_nine_patch(draw, TEX_BACKGROUND, tab.rect, 18.0, 0.0, 4.0, 1.0);
         draw_item_entry(host, draw, id_to_key, cache, &ItemEntry::plain(&tab.icon_id), tab.icon_pos);
     }
 
-    draw_bevel_panel(draw, layout.panel);
+    // 2. Main Recipe Screen panel (`background.png` 9-patch u=0, v=0, corner=4, center=1)
+    draw_nine_patch(draw, TEX_BACKGROUND, layout.panel, 0.0, 0.0, 4.0, 1.0);
 
+    // 3. Selected top category tab (`background.png` 9-patch u=9, v=0, corner=4, center=1)
     for tab in layout.tabs.iter().filter(|t| t.selected) {
-        draw_tab(draw, tab.rect, true);
+        draw_nine_patch(draw, TEX_BACKGROUND, tab.rect, 9.0, 0.0, 4.0, 1.0);
         draw_item_entry(host, draw, id_to_key, cache, &ItemEntry::plain(&tab.icon_id), tab.icon_pos);
     }
 
+    // 4. Tab page arrows (`buttons.png` 12x12 u=0 / u=12)
     if let Some(r) = layout.tab_prev {
-        draw_small_button(draw, r, "<", true, rect_contains(r, mx, my));
+        draw_sized_button(draw, r, 0.0, 0.0, true, rect_contains(r, mx, my));
     }
     if let Some(r) = layout.tab_next {
-        draw_small_button(draw, r, ">", true, rect_contains(r, mx, my));
+        draw_sized_button(draw, r, 12.0, 0.0, true, rect_contains(r, mx, my));
     }
 
-    draw_inset_bar(draw, layout.category_bar);
+    // 5. Category title inset bar (`background.png` 9-patch u=0, v=16, corner=3, center=6) + `<` / `>` arrows
+    draw_nine_patch(draw, TEX_BACKGROUND, layout.category_bar, 0.0, 16.0, 3.0, 6.0);
     if let Some(r) = layout.category_prev {
-        draw_small_button(draw, r, "<", true, rect_contains(r, mx, my));
+        draw_sized_button(draw, r, 0.0, 0.0, true, rect_contains(r, mx, my));
     }
     if let Some(r) = layout.category_next {
-        draw_small_button(draw, r, ">", true, rect_contains(r, mx, my));
+        draw_sized_button(draw, r, 12.0, 0.0, true, rect_contains(r, mx, my));
     }
     let cat_title = if layout.category_title_key.is_empty() {
         layout.category_title_fallback.clone()
@@ -770,7 +883,7 @@ pub fn draw_recipe_screen(
     };
     let display_title =
         if layout.resolving { format!("{}: {}", tr(host, "bom.resolve.prefix", "Pick"), cat_title) } else { cat_title };
-    let cat_hovered = layout.bom.is_none() && !layout.resolving && rect_contains(layout.category_bar, mx, my);
+    let cat_hovered = !layout.resolving && rect_contains(layout.category_bar, mx, my);
     let cat_color = if layout.resolving {
         0xFFFFFF66
     } else if cat_hovered {
@@ -787,23 +900,39 @@ pub fn draw_recipe_screen(
         cat_color,
     );
 
-    if let Some(bom) = &layout.bom {
-        draw_bom_body(host, draw, cfg, bom, id_to_key, cache, mouse);
-        return;
-    }
-
+    // 6. Page inset bar (`background.png` 9-patch u=0, v=16, corner=3, center=6) + `<` / `>` arrows
     if let Some(pb) = layout.page_bar {
-        draw_inset_bar(draw, pb);
+        draw_nine_patch(draw, TEX_BACKGROUND, pb, 0.0, 16.0, 3.0, 6.0);
         if let Some(r) = layout.page_prev {
-            draw_small_button(draw, r, "<", true, rect_contains(r, mx, my));
+            draw_sized_button(draw, r, 0.0, 0.0, true, rect_contains(r, mx, my));
         }
         if let Some(r) = layout.page_next {
-            draw_small_button(draw, r, ">", true, rect_contains(r, mx, my));
+            draw_sized_button(draw, r, 12.0, 0.0, true, rect_contains(r, mx, my));
         }
-        let page_text = format!("{} / {}", layout.page_index + 1, layout.page_count);
+        let page_text = page_text_for_width(draw, layout.page_index + 1, layout.page_count, pb[2] - 4.0);
         draw_centered_clipped(draw, &page_text, pb[0] + pb[2] / 2.0, pb[1] + 2.0, pb[2] - 4.0, 0xFFFFFFFF);
     }
 
+    // 7. Workstation strip (`RecipeScreen.java:218-224` exact 9-patch u=36/47/58, corner=5, center=1)
+    if let Some(strip) = layout.workstation_strip {
+        let ws_u = if strip[0] + strip[2] <= layout.panel[0] + 6.0 {
+            36.0 // LEFT
+        } else if strip[0] >= layout.panel[0] + layout.panel[2] - 6.0 {
+            47.0 // RIGHT
+        } else {
+            58.0 // BOTTOM
+        };
+        draw_nine_patch(draw, TEX_BACKGROUND, strip, ws_u, 0.0, 5.0, 1.0);
+        for ws in &layout.workstations {
+            draw_emi_slot(draw, ws.rect, false);
+            draw_item_entry(host, draw, id_to_key, cache, &ItemEntry::plain(&ws.item_id), ws.item_pos);
+            if cfg.show_hover_overlay && rect_contains(ws.rect, mx, my) {
+                draw.fill([ws.rect[0] + 1.0, ws.rect[1] + 1.0, 16.0, 16.0], HOVER_TINT);
+            }
+        }
+    }
+
+    // 8. Recipes on current page
     let active_recipes = state.active_tab().map(|t| t.recipes.as_slice()).unwrap_or(&[]);
     let panel_right = layout.panel[0] + layout.panel[2] - 6.0;
     for block in &layout.recipes {
@@ -819,23 +948,9 @@ pub fn draw_recipe_screen(
             panel_right,
             mouse,
             cycle_tick,
+            raw_tick,
+            active_tree_recipe_id,
         );
-    }
-
-    // Workstations (Bottom strip or Left/Right floating tab)
-    if let Some(strip) = layout.workstation_strip {
-        if strip[0] < layout.panel[0] || strip[0] >= layout.panel[0] + layout.panel[2] {
-            draw_bevel_panel(draw, strip);
-        } else {
-            draw.fill([layout.panel[0] + 6.0, strip[1] - 3.0, layout.panel[2] - 12.0, 1.0], 0xFF9A9A9A);
-        }
-        for ws in &layout.workstations {
-            draw_slot_frame(draw, ws.rect, false);
-            draw_item_entry(host, draw, id_to_key, cache, &ItemEntry::plain(&ws.item_id), ws.item_pos);
-            if cfg.show_hover_overlay && rect_contains(ws.rect, mx, my) {
-                draw.fill([ws.rect[0] + 1.0, ws.rect[1] + 1.0, 16.0, 16.0], HOVER_TINT);
-            }
-        }
     }
 
     if let Some(r) = layout.resolve_raw_button {
@@ -857,6 +972,8 @@ fn draw_recipe_block(
     panel_right: f32,
     mouse: [f32; 2],
     cycle_tick: usize,
+    raw_tick: u64,
+    active_tree_recipe_id: Option<&str>,
 ) {
     let [mx, my] = mouse;
     let fill_hovered = block.fill_button.is_some_and(|r| rect_contains(r, mx, my));
@@ -865,17 +982,33 @@ fn draw_recipe_block(
 
     for dec in &block.decorations {
         match dec {
-            DecorationLayout::Arrow { rect, .. } | DecorationLayout::BrewingArrow { rect } => {
-                if !draw.sprite("gui/sprites/container/furnace/burn_progress", [0.0, 0.0, 24.0, 16.0], *rect, None) {
-                    draw.text("->", [rect[0] + 4.0, rect[1] + 4.0], 0xFF404040, false);
+            DecorationLayout::Arrow { rect, animated, .. } => {
+                draw.sprite(TEX_WIDGETS, [44.0, 0.0, 24.0, 17.0], *rect, None);
+                if *animated {
+                    let prog = ((raw_tick % 60) as f32 / 60.0) * 24.0;
+                    let w = prog.floor().clamp(0.0, 24.0);
+                    if w > 0.0 {
+                        draw.sprite(TEX_WIDGETS, [44.0, 17.0, w, 17.0], [rect[0], rect[1], w, 17.0], None);
+                    }
                 }
             }
-            DecorationLayout::Flame { rect, .. } => {
-                if !draw.sprite("gui/sprites/container/furnace/lit_progress", [0.0, 0.0, 14.0, 14.0], *rect, None) {
-                    draw.fill([rect[0] + 2.0, rect[1] + 2.0, 10.0, 10.0], 0xFFFF8800);
+            DecorationLayout::BrewingArrow { rect } => {
+                draw.sprite(TEX_WIDGETS, [44.0, 0.0, 24.0, 17.0], *rect, None);
+            }
+            DecorationLayout::Flame { rect, infini_burn } => {
+                draw.sprite(TEX_WIDGETS, [68.0, 0.0, 14.0, 14.0], *rect, None);
+                let fh = if *infini_burn { 14.0 } else { 14.0 - (((raw_tick % 40) as f32 / 40.0) * 14.0).floor() };
+                if fh > 0.0 {
+                    let dy = 14.0 - fh;
+                    draw.sprite(TEX_WIDGETS, [68.0, 14.0 + dy, 14.0, fh], [rect[0], rect[1] + dy, 14.0, fh], None);
                 }
             }
-            DecorationLayout::Shapeless { rect } => draw_shapeless_icon(draw, *rect),
+            DecorationLayout::Plus { rect } => {
+                draw.sprite(TEX_WIDGETS, [82.0, 0.0, 13.0, 13.0], *rect, None);
+            }
+            DecorationLayout::Shapeless { rect } => {
+                draw.sprite(TEX_WIDGETS, [95.0, 0.0, 16.0, 13.0], *rect, None);
+            }
             DecorationLayout::Text { pos, text, color } => {
                 let max_w = (panel_right - pos[0]).max(24.0);
                 draw_left_clipped(draw, text, *pos, max_w, *color, false);
@@ -887,18 +1020,24 @@ fn draw_recipe_block(
         draw_slot(host, draw, cfg, slot, id_to_key, cache, &missing_mask, mouse, cycle_tick);
     }
 
+    // Exact 12x12 recipe action sprites from `buttons.png`:
+    // Resolve (u=36 green), Fill `+` (u=24), Tree (u=36, green v=36 if active), Default Heart (u=48, green v=36 if default)
     if let Some(r) = block.resolve_button {
-        draw_check_button(draw, r, rect_contains(r, mx, my));
+        draw_sized_button(draw, r, 36.0, 36.0, true, rect_contains(r, mx, my));
     }
     if let Some(r) = block.fill_button {
         let can_craft = recipe.is_some_and(|rec| can_craft_recipe(rec, inventory));
-        draw_small_button(draw, r, "+", can_craft || host.screen_menu().is_some(), fill_hovered);
+        let active = can_craft || host.screen_menu().is_some();
+        draw_sized_button(draw, r, 24.0, 0.0, active, fill_hovered);
     }
     if let Some(r) = block.tree_button {
-        draw_small_button(draw, r, "T", true, rect_contains(r, mx, my));
+        let is_active_tree = active_tree_recipe_id.is_some_and(|id| id == block.recipe_id);
+        let base_v = if is_active_tree { 36.0 } else { 0.0 };
+        draw_sized_button(draw, r, 36.0, base_v, true, rect_contains(r, mx, my));
     }
     if let Some(r) = block.default_button {
-        draw_default_button(draw, r, block.is_default, rect_contains(r, mx, my));
+        let base_v = if block.is_default { 36.0 } else { 0.0 };
+        draw_sized_button(draw, r, 48.0, base_v, true, rect_contains(r, mx, my));
     }
 }
 
@@ -925,7 +1064,7 @@ fn draw_slot(
     cycle_tick: usize,
 ) {
     let [mx, my] = mouse;
-    draw_slot_frame(draw, slot.rect, slot.is_large);
+    draw_emi_slot(draw, slot.rect, slot.is_large);
 
     if let Some(fluid) = &slot.fluid {
         draw_fluid_entry(draw, fluid, cfg.fluid_unit, slot.item_pos);
@@ -939,6 +1078,11 @@ fn draw_slot(
         draw_item_entry(host, draw, id_to_key, cache, entry, slot.item_pos);
     }
 
+    // Exact EMI 4x4 tag indicator (`EmiRenderHelper.renderTag`, `widgets.png` (0, 252))
+    if slot.stacks.len() > 1 {
+        draw.sprite(TEX_WIDGETS, [0.0, 252.0, 4.0, 4.0], [slot.item_pos[0], slot.item_pos[1] + 12.0, 4.0, 4.0], None);
+    }
+
     if let Some(idx) = slot.input_index {
         if missing_mask.get(idx).copied().unwrap_or(false) {
             draw.fill([slot.rect[0] + 1.0, slot.rect[1] + 1.0, slot.rect[2] - 2.0, slot.rect[3] - 2.0], MISSING_TINT);
@@ -950,11 +1094,103 @@ fn draw_slot(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn draw_tree_node(
+/// Exact full-screen `BoMScreen.extractRenderState` (`BoMScreen.java:190-275`).
+fn draw_bom_screen(
     host: &dyn ClientHost,
     draw: &mut dyn DrawContext,
-    cfg: &EmiConfig,
+    bom: &BomLayout,
+    id_to_key: &HashMap<String, ItemKey>,
+    cache: &HashMap<StackKey, ItemStack>,
+    mouse: [f32; 2],
+) {
+    let [sw, sh] = draw.size();
+    let [mx, my] = mouse;
+
+    // Exact `BoMScreen.java:195-196`: blurred world + dark full-screen backdrop + Minecraft menu background
+    draw.blur_behind();
+    draw.fill([0.0, 0.0, sw, sh], 0xDD000000);
+    draw.draw_menu_background([0.0, 0.0, sw, sh], true);
+
+    if bom.is_empty {
+        let cx = bom.center[0];
+        let cy = bom.center[1];
+        draw_centered_clipped(
+            draw,
+            &tr(host, "bom.welcome", "Welcome to EMI's Recipe Tree"),
+            cx,
+            cy - 56.0,
+            sw - 24.0,
+            0xFFFFFFFF,
+        );
+        draw_centered_clipped(
+            draw,
+            &tr(host, "bom.no_tree", "No recipe tree is currently set. Click the tree button on any recipe."),
+            cx,
+            cy - 32.0,
+            sw - 24.0,
+            0xFFCCCCCC,
+        );
+        draw_centered_clipped(
+            draw,
+            &tr(host, "bom.random_hint", "Or press Ctrl+R to generate a random recipe tree!"),
+            cx,
+            cy - 8.0,
+            sw - 24.0,
+            0xFFAAAAAA,
+        );
+    } else {
+        // 1. Orthogonal connector edges
+        for edge in &bom.tree_edges {
+            draw.fill(edge.rect, edge.color);
+        }
+
+        // 2. Tree nodes (`BoMScreen.Node.render`: 42x22 boxed recipe nodes + 16x16 bare leaf nodes)
+        for node in &bom.tree_nodes {
+            draw_bom_node(host, draw, node, bom.crafting_mode, id_to_key, cache, mouse);
+        }
+
+        // 3. `xN` batch count right beside root node (`BoMScreen.java:231-236`)
+        let batch_color = if rect_contains(bom.batch_label_rect, mx, my) { 0xFF8099FF } else { 0xFFFFFFFF };
+        draw.text(&bom.batch_text, bom.batch_label_pos, batch_color, true);
+
+        // 4. Centered `Total Cost` label + 16x16 Mode toggle sprite (`widgets.png` (0/16, 146))
+        let total_lbl = tr(host, "bom.total_cost", "Total Cost");
+        let tw = draw.text_width(&total_lbl);
+        draw.text(&total_lbl, [(bom.raw_header_pos[0] - tw / 2.0).floor(), bom.raw_header_pos[1]], 0xFFFFFFFF, true);
+
+        let mode_u = if bom.crafting_mode { 16.0 } else { 0.0 };
+        let mode_tint = if rect_contains(bom.crafting_mode_button, mx, my) { Some(0xFF8099FF) } else { None };
+        draw.sprite(TEX_WIDGETS, [mode_u, 146.0, 16.0, 16.0], bom.crafting_mode_button, mode_tint);
+
+        for (i, (rect, item)) in bom.raw_slots.iter().enumerate() {
+            let done = bom.raw_done.get(i).copied().unwrap_or(0);
+            let label = if bom.crafting_mode && done < item.count {
+                Some(format!("{done}/{}", item.count))
+            } else {
+                format_count(item.count)
+            };
+            draw_item_with_label(host, draw, id_to_key, cache, item, [rect[0], rect[1]], label.as_deref());
+        }
+
+        // 5. Centered `Leftovers` row below Total Cost
+        if let Some(pos) = bom.leftover_header_pos {
+            let left_lbl = tr(host, "materials.leftovers", "Leftovers");
+            let lw = draw.text_width(&left_lbl);
+            draw.text(&left_lbl, [(pos[0] - lw / 2.0).floor(), pos[1]], 0xFFFFFFFF, true);
+            for (rect, item) in &bom.leftover_slots {
+                draw_item_entry(host, draw, id_to_key, cache, item, [rect[0], rect[1]]);
+            }
+        }
+    }
+
+    // 6. Bottom-right `?` help icon (`BoMScreen.java:253-257`, `widgets.png` (0, 200))
+    let help_tint = if rect_contains(bom.help_button, mx, my) { Some(0xFF8099FF) } else { None };
+    draw.sprite(TEX_WIDGETS, [0.0, 200.0, 16.0, 16.0], bom.help_button, help_tint);
+}
+
+fn draw_bom_node(
+    host: &dyn ClientHost,
+    draw: &mut dyn DrawContext,
     node: &TreeNodeLayout,
     crafting_mode: bool,
     id_to_key: &HashMap<String, ItemKey>,
@@ -962,151 +1198,32 @@ fn draw_tree_node(
     mouse: [f32; 2],
 ) {
     let [mx, my] = mouse;
-    let [x, y, w, h] = node.rect;
-    draw_slot_frame(draw, node.rect, false);
+    let hovered = rect_contains(node.rect, mx, my);
 
-    if node.satisfied {
-        draw.fill([x + 1.0, y + h - 2.0, w - 2.0, 1.0], 0xFF2EA82E);
-        if crafting_mode {
-            draw.fill([x + 1.0, y + 1.0, w - 2.0, h - 2.0], 0x4422DD22);
+    if node.has_box {
+        let color = if hovered {
+            0xFF8099FF
+        } else if crafting_mode && node.satisfied {
+            0xFF1ACC80
+        } else if node.custom_resolved {
+            0xFFFFCC44
+        } else {
+            0xFFFFFFFF
+        };
+        draw_rect_outline(draw, node.rect, color);
+        if let (Some(pos), Some(icon_id)) = (node.category_icon_pos, &node.recipe_icon) {
+            draw_item_entry(host, draw, id_to_key, cache, &ItemEntry::plain(icon_id), pos);
         }
-    } else if crafting_mode && node.recipe_id.is_some() {
-        draw.fill([x + 1.0, y + 1.0, w - 2.0, h - 2.0], 0x33BB44FF);
-    }
-    if node.custom_resolved {
-        draw.fill([x, y, w, 1.0], 0xFFD99418);
-        draw.fill([x, y, 1.0, h], 0xFFD99418);
-    }
-
-    draw_item_entry(host, draw, id_to_key, cache, &node.item, node.item_pos);
-
-    if node.collapsed {
-        draw.fill([x + w - 5.0, y + 1.0, 4.0, 4.0], 0xFF202020);
-        draw.fill([x + w - 4.0, y + 2.0, 2.0, 2.0], 0xFFFFD84D);
-    } else if node.alternative_count > 1 || (!node.is_root && node.recipe_id.is_none() && node.alternative_count > 0) {
-        let dot = if node.custom_resolved { 0xFFFFAA00 } else { 0xFF33B5E5 };
-        draw.fill([x + 1.0, y + 1.0, 3.0, 3.0], dot);
+    } else if hovered {
+        draw_rect_outline(
+            draw,
+            [node.rect[0] - 2.0, node.rect[1] - 2.0, node.rect[2] + 4.0, node.rect[3] + 4.0],
+            0xFF8099FF,
+        );
     }
 
-    if cfg.show_hover_overlay && rect_contains(node.rect, mx, my) {
-        draw.fill([x + 1.0, y + 1.0, w - 2.0, h - 2.0], HOVER_TINT);
-    }
-}
-
-fn draw_bom_body(
-    host: &dyn ClientHost,
-    draw: &mut dyn DrawContext,
-    cfg: &EmiConfig,
-    bom: &BomLayout,
-    id_to_key: &HashMap<String, ItemKey>,
-    cache: &HashMap<StackKey, ItemStack>,
-    mouse: [f32; 2],
-) {
-    let [mx, my] = mouse;
-
-    draw_small_button(draw, bom.back_button, "<", true, rect_contains(bom.back_button, mx, my));
-    if let Some(r) = bom.reset_button {
-        draw_small_button(draw, r, "R", true, rect_contains(r, mx, my));
-    }
-
-    draw_small_button(draw, bom.batch_minus, "-", true, rect_contains(bom.batch_minus, mx, my));
-    draw_small_button(draw, bom.batch_plus, "+", true, rect_contains(bom.batch_plus, mx, my));
-    let batch_hovered = rect_contains(bom.batch_label_rect, mx, my);
-    let batch_color = if batch_hovered {
-        0xFF0055AA
-    } else if bom.ideal_batch != bom.root_item.count && bom.ideal_batch > 1 {
-        0xFF304060
-    } else {
-        0xFF303030
-    };
-    draw.text(&bom.batch_text, bom.batch_label_pos, batch_color, false);
-
-    // Craft-from-Tree mode toggle button
-    let mode_lbl = if bom.crafting_mode {
-        tr(host, "bom.mode.crafting", "Craft: ON")
-    } else {
-        tr(host, "bom.mode.view", "Craft: OFF")
-    };
-    draw_small_button(draw, bom.crafting_mode_button, &mode_lbl, true, rect_contains(bom.crafting_mode_button, mx, my));
-    if bom.crafting_mode {
-        let r = bom.crafting_mode_button;
-        draw.fill([r[0] + 1.0, r[1] + r[3] - 2.0, r[2] - 2.0, 2.0], 0xFF44DD44);
-    }
-
-    // Clipped pannable/zoomable tree graph viewport
-    let clipped = draw.push_clip(bom.tree_clip).is_ok();
-    for &edge in &bom.tree_edges {
-        draw.fill(edge, 0xFF555555);
-    }
-    for node in &bom.tree_nodes {
-        draw_tree_node(host, draw, cfg, node, bom.crafting_mode, id_to_key, cache, mouse);
-    }
-    if clipped {
-        let _ = draw.pop_clip();
-    }
-
-    let div_x = bom.raw_header_pos[0];
-    let div_w = (bom.crafting_mode_button[0] + bom.crafting_mode_button[2] - div_x).max(120.0);
-    draw.fill([div_x, bom.divider_y, div_w, 1.0], 0xFF9A9A9A);
-
-    let raw_label = tr(host, "materials", "Raw materials");
-    draw.text(&raw_label, bom.raw_header_pos, 0xFF303030, false);
-    for (rect, item) in &bom.raw_slots {
-        draw_slot_frame(draw, *rect, false);
-        draw_item_entry(host, draw, id_to_key, cache, item, [rect[0] + 1.0, rect[1] + 1.0]);
-        if cfg.show_hover_overlay && rect_contains(*rect, mx, my) {
-            draw.fill([rect[0] + 1.0, rect[1] + 1.0, 16.0, 16.0], HOVER_TINT);
-        }
-    }
-
-    let miss_label = tr(host, "materials.missing", "Missing (inventory counted)");
-    draw.text(&miss_label, bom.missing_header_pos, 0xFF303030, false);
-    if let Some(pos) = bom.missing_complete_pos {
-        let done_label = tr(host, "materials.complete", "You have everything!");
-        draw.text(&done_label, pos, 0xFF1A7A1A, false);
-    } else {
-        for (rect, item) in &bom.missing_slots {
-            draw_slot_frame(draw, *rect, false);
-            draw_item_entry(host, draw, id_to_key, cache, item, [rect[0] + 1.0, rect[1] + 1.0]);
-            if cfg.show_hover_overlay && rect_contains(*rect, mx, my) {
-                draw.fill([rect[0] + 1.0, rect[1] + 1.0, 16.0, 16.0], HOVER_TINT);
-            }
-        }
-    }
-
-    if let Some(pos) = bom.leftover_header_pos {
-        let left_label = tr(host, "materials.leftovers", "Leftovers");
-        draw.text(&left_label, pos, 0xFF303030, false);
-        for (rect, item) in &bom.leftover_slots {
-            draw_slot_frame(draw, *rect, false);
-            draw_item_entry(host, draw, id_to_key, cache, item, [rect[0] + 1.0, rect[1] + 1.0]);
-            if cfg.show_hover_overlay && rect_contains(*rect, mx, my) {
-                draw.fill([rect[0] + 1.0, rect[1] + 1.0, 16.0, 16.0], HOVER_TINT);
-            }
-        }
-    }
-}
-
-pub fn push_wrapped_text(out: &mut Vec<Text>, text: &str, max_chars: usize, color: &str, italic: bool) {
-    let limit = max_chars.max(12);
-    let mut line = String::new();
-    let mut line_chars = 0usize;
-    for word in text.split_whitespace() {
-        let wlen = word.chars().count();
-        if line_chars > 0 && line_chars + 1 + wlen > limit {
-            out.push(styled_text(std::mem::take(&mut line), color, italic));
-            line_chars = 0;
-        }
-        if line_chars > 0 {
-            line.push(' ');
-            line_chars += 1;
-        }
-        line.push_str(word);
-        line_chars += wlen;
-    }
-    if !line.is_empty() {
-        out.push(styled_text(line, color, italic));
-    }
+    let lbl = format_count(node.needed);
+    draw_item_with_label(host, draw, id_to_key, cache, &node.item, node.item_pos, lbl.as_deref());
 }
 
 fn item_tooltip_lines(
@@ -1136,7 +1253,7 @@ fn item_tooltip_lines(
     lines
 }
 
-/// Draw hover tooltips for the centered EMI Recipe Screen / BoM Screen during `screen_render_post`.
+/// Draw hover tooltips for the centered EMI Recipe Screen / full-screen BoM Screen during `screen_render_post`.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_recipe_tooltip(
     host: &dyn ClientHost,
@@ -1204,7 +1321,6 @@ pub fn draw_recipe_tooltip(
                     false,
                 ));
             }
-            // Cost per batch (`EmiConfig.showCostPerBatch`) on output slots
             if is_output && cfg.show_cost_per_batch {
                 if let Some(rec) = state.active_tab().and_then(|t| t.recipes.get(recipe_index)) {
                     if rec.supports_tree {
@@ -1218,11 +1334,13 @@ pub fn draw_recipe_tooltip(
                                     format!("{cnt}x {}", if n.is_empty() { &it.id } else { &n })
                                 })
                                 .collect();
-                            extra.push(styled_text(
-                                format!("{}: {}", tr(host, "cost_per_batch", "Cost"), summary.join(", ")),
+                            push_wrapped_text(
+                                &mut extra,
+                                &format!("{}: {}", tr(host, "cost_per_batch", "Cost"), summary.join(", ")),
+                                38,
                                 "gray",
                                 false,
-                            ));
+                            );
                         }
                     }
                     if cfg.show_recipe_ids && !rec.id.is_empty() {
@@ -1270,18 +1388,32 @@ pub fn draw_recipe_tooltip(
         HitTarget::ResolveRawButton => {
             vec![Text::literal(tr(host, "bom.resolve.raw.tooltip", "Treat as raw / base material (stop expanding)"))]
         }
-        HitTarget::BomBack => vec![Text::literal(tr(host, "back", "Back"))],
-        HitTarget::BomResetResolutions => vec![Text::literal(tr(host, "bom.reset", "Reset recipe choices"))],
         HitTarget::BomCraftingMode => {
-            let mut out = vec![Text::literal(tr(host, "bom.mode.title", "Craft-from-Tree mode"))];
+            let is_craft = layout.bom.as_ref().is_some_and(|b| b.crafting_mode);
+            let mut out = vec![Text::literal(if is_craft {
+                tr(host, "bom.mode.crafting", "Crafting Mode")
+            } else {
+                tr(host, "bom.mode.view", "View Mode")
+            })];
             push_wrapped_text(
                 &mut out,
                 &tr(
                     host,
                     "bom.mode.hint",
-                    "Shows step-by-step craft progress in the Favorites sidebar and highlights needed items in chests",
+                    "Shows step-by-step craft progress in Favorites and highlights needed items in chests",
                 ),
                 38,
+                "gray",
+                false,
+            );
+            out
+        }
+        HitTarget::BomHelp => {
+            let mut out = vec![Text::literal(tr(host, "bom.title", "Recipe Tree"))];
+            push_wrapped_text(
+                &mut out,
+                "Drag to pan, scroll to zoom. Click nodes to pick recipes, Shift-click to auto-resolve, right-click to fold, Shift+right-click for base material. Ctrl+R random tree, Ctrl+C clear.",
+                40,
                 "gray",
                 false,
             );

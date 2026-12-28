@@ -241,5 +241,10 @@
   "emi.config.preset.low_distraction": "Low distraction",
   "emi.config.preset.empty_search_craftable": "Fabricables con Búsqueda Vacía",
   "emi.config.preset.author_binds": "Asignaciones de Autor",
-  "emi.config.preset.defaults": "Restablecer por Defecto"
+  "emi.config.preset.defaults": "Restablecer por Defecto",
+  "emi.bom.total_cost": "Coste total",
+  "emi.bom.welcome": "Bienvenido al árbol de recetas de EMI",
+  "emi.bom.no_tree": "No hay ningún árbol de recetas activo. Haz clic en el botón del árbol en cualquier receta.",
+  "emi.bom.random_hint": "O pulsa Ctrl+R para generar un árbol de recetas aleatorio.",
+  "emi.config.reset": "Restablecer"
 }

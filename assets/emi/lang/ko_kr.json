@@ -241,5 +241,10 @@
   "emi.config.preset.low_distraction": "방해 최소화",
   "emi.config.preset.empty_search_craftable": "빈 검색 시 제작 가능",
   "emi.config.preset.author_binds": "제작자 키 설정",
-  "emi.config.preset.defaults": "기본값 복원"
+  "emi.config.preset.defaults": "기본값 복원",
+  "emi.bom.total_cost": "총 비용",
+  "emi.bom.welcome": "EMI 레시피 트리에 오신 것을 환영합니다",
+  "emi.bom.no_tree": "설정된 레시피 트리가 없습니다. 아무 레시피의 트리 버튼을 클릭하세요.",
+  "emi.bom.random_hint": "또는 Ctrl+R을 눌러 무작위 레시피 트리를 생성하세요.",
+  "emi.config.reset": "초기화"
 }

@@ -241,5 +241,10 @@
   "emi.config.preset.low_distraction": "Low distraction",
   "emi.config.preset.empty_search_craftable": "Fabricáveis + Barra de Busca",
   "emi.config.preset.author_binds": "Usar Atalhos do Autor",
-  "emi.config.preset.defaults": "Restaurar Padrões"
+  "emi.config.preset.defaults": "Restaurar Padrões",
+  "emi.bom.total_cost": "Custo total",
+  "emi.bom.welcome": "Bem-vindo à árvore de receitas do EMI",
+  "emi.bom.no_tree": "Nenhuma árvore de receitas definida. Clique no botão da árvore em qualquer receita.",
+  "emi.bom.random_hint": "Ou pressione Ctrl+R para gerar uma árvore aleatória.",
+  "emi.config.reset": "Redefinir"
 }

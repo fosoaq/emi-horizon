@@ -108,6 +108,8 @@ pub enum RecipeScreenState {
     Recipes { tabs: Vec<CategoryTab>, tab: usize, tab_page: usize, page: usize, resolve_target: Option<ResolveTarget> },
     /// EMI Recipe Tree / Bill of Materials view for a specific recipe.
     Bom { recipe: RecipeEntry, batches: u32, resolutions: TreeResolutions },
+    /// EMI Recipe Tree welcome view when no recipe tree is currently set (`BoM.tree == null`).
+    BomEmpty,
 }
 
 impl RecipeScreenState {
@@ -128,6 +130,10 @@ impl RecipeScreenState {
 
     pub fn bom(recipe: RecipeEntry) -> Self {
         Self::Bom { recipe, batches: 1, resolutions: TreeResolutions::default() }
+    }
+
+    pub fn bom_empty() -> Self {
+        Self::BomEmpty
     }
 
     /// Switch tab with wrapping (matching `RecipeScreen.setPage`), snapping `tab_page` when tab moves.
@@ -176,8 +182,12 @@ impl RecipeScreenState {
     pub fn active_tab(&self) -> Option<&CategoryTab> {
         match self {
             Self::Recipes { tabs, tab, .. } => tabs.get(*tab),
-            Self::Bom { .. } => None,
+            Self::Bom { .. } | Self::BomEmpty => None,
         }
+    }
+
+    pub fn is_bom(&self) -> bool {
+        matches!(self, Self::Bom { .. } | Self::BomEmpty)
     }
 }
 
@@ -235,11 +245,12 @@ impl SlotLayout {
     }
 }
 
-/// Arrow/flame/shapeless decorative widget inside a recipe block.
+/// Arrow/flame/plus/shapeless decorative widget inside a recipe block.
 #[derive(Clone, Debug, PartialEq)]
 pub enum DecorationLayout {
-    Arrow { rect: [f32; 4], tooltip: Option<String> },
+    Arrow { rect: [f32; 4], tooltip: Option<String>, animated: bool },
     Flame { rect: [f32; 4], infini_burn: bool },
+    Plus { rect: [f32; 4] },
     Shapeless { rect: [f32; 4] },
     BrewingArrow { rect: [f32; 4] },
     Text { pos: [f32; 2], text: String, color: u32 },
@@ -269,11 +280,13 @@ pub struct WorkstationLayout {
     pub item_id: String,
 }
 
-/// One interactive node rendered in the Recipe Tree graph.
+/// One interactive node rendered in the full-screen Recipe Tree graph (`BoMScreen.Node`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct TreeNodeLayout {
     pub rect: [f32; 4],
     pub item_pos: [f32; 2],
+    pub category_icon_pos: Option<[f32; 2]>,
+    pub has_box: bool,
     pub item: ItemEntry,
     pub key: StackKey,
     pub slot_key: StackKey,
@@ -288,13 +301,23 @@ pub struct TreeNodeLayout {
     pub is_root: bool,
 }
 
-/// Laid-out interactive BoM / Recipe Tree screen contents.
+/// One orthogonal connector edge in `BoMScreen`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BomEdgeLayout {
+    pub rect: [f32; 4],
+    pub color: u32,
+}
+
+/// Laid-out full-screen interactive BoM / Recipe Tree screen contents (`BoMScreen.java`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct BomLayout {
+    pub is_empty: bool,
+    pub center: [f32; 2],
     pub back_button: [f32; 4],
     pub reset_button: Option<[f32; 4]>,
     pub crafting_mode_button: [f32; 4],
     pub crafting_mode: bool,
+    pub help_button: [f32; 4],
     pub tree_clip: [f32; 4],
     pub batch_minus: [f32; 4],
     pub batch_plus: [f32; 4],
@@ -304,14 +327,15 @@ pub struct BomLayout {
     pub ideal_batch: u32,
     pub root_slot: [f32; 4],
     pub root_item: ItemEntry,
-    /// Interactive node-by-node tree graph (`MaterialNode` layout).
+    /// Interactive node-by-node tree graph (`BoMScreen.Node` layout).
     pub tree_nodes: Vec<TreeNodeLayout>,
-    /// Orthogonal connector line rectangles `[x, y, w, h]` linking parent and child tree nodes.
-    pub tree_edges: Vec<[f32; 4]>,
-    /// Horizontal divider line separating the tree graph from the totals footer.
+    /// Orthogonal connector lines linking parent and child tree nodes.
+    pub tree_edges: Vec<BomEdgeLayout>,
+    /// Horizontal divider line (unused in full-screen BoM, kept for layout compat).
     pub divider_y: f32,
     pub raw_header_pos: [f32; 2],
     pub raw_slots: Vec<([f32; 4], ItemEntry)>,
+    pub raw_done: Vec<u32>,
     pub missing_header_pos: [f32; 2],
     pub missing_slots: Vec<([f32; 4], ItemEntry)>,
     pub missing_complete_pos: Option<[f32; 2]>,
@@ -420,7 +444,7 @@ pub fn compute_window_rect_with_opts(
         bg_w = bg_w.min(max_avail_w.max(min_w));
     }
 
-    let bg_h = max_h.min((screen_h - (v_margin * 2.0 + 12.0)).max(120.0)).floor();
+    let bg_h = max_h.min((screen_h - 52.0 - v_margin).max(120.0)).floor();
 
     let mut x = ((screen_w - bg_w) / 2.0).floor();
     if x + bg_w > max_x {
@@ -431,10 +455,9 @@ pub fn compute_window_rect_with_opts(
     }
     x = x.max(4.0);
 
-    let min_y = (v_margin + 8.0).max(28.0);
-    let centered_y = ((screen_h - bg_h) / 2.0).floor() + 1.0;
-    let top_cap = (screen_h * 0.16).floor().max(min_y);
-    let y = centered_y.min(top_cap).max(min_y);
+    // Exact `RecipeScreen.java:98`: vertically centered on screen (`(height - bg_h) / 2 + 1`),
+    // clamped only so top tabs (`y - 24`) stay inside the viewport.
+    let y = (((screen_h - bg_h) / 2.0).floor() + 1.0).max(28.0);
 
     [x, y, bg_w, bg_h]
 }
@@ -498,7 +521,10 @@ pub fn compute_layout_full(
             opts,
         ),
         RecipeScreenState::Bom { recipe, batches, resolutions } => {
-            compute_bom_layout(recipe, *batches, resolutions, bom_report, screen_w, screen_h, right_panel_left, opts)
+            compute_bom_layout(Some(recipe), *batches, resolutions, bom_report, screen_w, screen_h, opts)
+        }
+        RecipeScreenState::BomEmpty => {
+            compute_bom_layout(None, 1, &TreeResolutions::default(), None, screen_w, screen_h, opts)
         }
     }
 }
@@ -591,20 +617,16 @@ fn compute_recipes_layout(
 
     let page_bar = [x + 19.0 + button_off, y + 19.0, min_w - 38.0, 12.0];
 
-    // Workstations (`BOTTOM`, `LEFT`, `RIGHT`, or `NONE` per `EmiConfig.workstationLocation`).
+    // Exact `RecipeScreen.java:210-225, 329-343`: workstations (`BOTTOM`, `LEFT`, `RIGHT`, or `NONE`).
     let ws_ids = current_tab.category.workstations();
     let mut workstations = Vec::new();
     let workstation_strip = match opts.workstation_location {
         SidebarSide::None => None,
         SidebarSide::Left | SidebarSide::Right if !ws_ids.is_empty() => {
-            let max_ws = ((bg_h - 16.0) / SLOT_SIZE).floor().max(1.0) as usize;
+            let max_ws = ((bg_h - 18.0) / SLOT_SIZE).floor().max(1.0) as usize;
             let ws_count = ws_ids.len().min(max_ws);
-            let strip_x = if opts.workstation_location == SidebarSide::Left {
-                (x - SLOT_SIZE - 5.0).max(2.0)
-            } else {
-                x + bg_w + 3.0
-            };
-            let strip_y = y + 6.0;
+            let strip_x = if opts.workstation_location == SidebarSide::Left { x - SLOT_SIZE } else { x + bg_w };
+            let strip_y = y + 9.0;
             for (k, id) in ws_ids.into_iter().take(ws_count).enumerate() {
                 let wy = strip_y + k as f32 * SLOT_SIZE;
                 workstations.push(WorkstationLayout {
@@ -613,22 +635,23 @@ fn compute_recipes_layout(
                     item_id: id,
                 });
             }
-            Some([strip_x - 2.0, strip_y - 2.0, SLOT_SIZE + 4.0, ws_count as f32 * SLOT_SIZE + 4.0])
+            Some([strip_x - 5.0, strip_y - 5.0, 28.0, 10.0 + ws_count as f32 * SLOT_SIZE])
         }
         _ => {
             let max_ws = ((bg_w - 18.0) / SLOT_SIZE).floor().max(0.0) as usize;
             let ws_count = ws_ids.len().min(max_ws);
             if ws_count > 0 {
+                let strip_x = x + 5.0;
                 let strip_y = y + bg_h - 23.0;
                 for (k, id) in ws_ids.into_iter().take(ws_count).enumerate() {
-                    let wx = x + 5.0 + k as f32 * SLOT_SIZE;
+                    let wx = strip_x + k as f32 * SLOT_SIZE;
                     workstations.push(WorkstationLayout {
                         rect: [wx, strip_y, SLOT_SIZE, SLOT_SIZE],
                         item_pos: [wx + 1.0, strip_y + 1.0],
                         item_id: id,
                     });
                 }
-                Some([x + 4.0, strip_y - 1.0, ws_count as f32 * SLOT_SIZE + 2.0, SLOT_SIZE + 2.0])
+                Some([strip_x - 5.0, strip_y - 5.0, 10.0 + ws_count as f32 * SLOT_SIZE, 28.0])
             } else {
                 None
             }
@@ -759,9 +782,13 @@ fn layout_recipe_block(
                     grid[i].clone(),
                 ));
             }
-            decorations.push(DecorationLayout::Arrow { rect: [ox + 60.0, oy + 19.0, 24.0, 16.0], tooltip: None });
+            decorations.push(DecorationLayout::Arrow {
+                rect: [ox + 60.0, oy + 18.0, 24.0, 17.0],
+                tooltip: None,
+                animated: false,
+            });
             if *shapeless {
-                decorations.push(DecorationLayout::Shapeless { rect: [ox + 96.0, oy + 1.0, 10.0, 9.0] });
+                decorations.push(DecorationLayout::Shapeless { rect: [ox + 97.0, oy, 16.0, 13.0] });
             }
             slots.push(SlotLayout::item_slot(
                 [ox + 92.0, oy + 14.0, LARGE_SLOT_SIZE, LARGE_SLOT_SIZE],
@@ -794,7 +821,11 @@ fn layout_recipe_block(
             decorations
                 .push(DecorationLayout::Flame { rect: [ox + 2.0, oy + 24.0, 14.0, 14.0], infini_burn: *infini_burn });
             let time_tip = ticks.map(|t| format!("{:.1}s", t as f32 / 20.0));
-            decorations.push(DecorationLayout::Arrow { rect: [ox + 24.0, oy + 5.0, 24.0, 16.0], tooltip: time_tip });
+            decorations.push(DecorationLayout::Arrow {
+                rect: [ox + 24.0, oy + 5.0, 24.0, 17.0],
+                tooltip: time_tip,
+                animated: true,
+            });
             if let Some(xp) = experience.filter(|v| *v > 0.0) {
                 let xp_str = if (xp - xp.round()).abs() < 0.005 {
                     format!("{} XP", xp.round() as i32)
@@ -828,7 +859,11 @@ fn layout_recipe_block(
                 Some(0),
                 input.clone(),
             ));
-            decorations.push(DecorationLayout::Arrow { rect: [ox + 26.0, oy + 1.0, 24.0, 16.0], tooltip: None });
+            decorations.push(DecorationLayout::Arrow {
+                rect: [ox + 26.0, oy + 1.0, 24.0, 17.0],
+                tooltip: None,
+                animated: false,
+            });
             slots.push(SlotLayout::item_slot(
                 [ox + 58.0, oy, SLOT_SIZE, SLOT_SIZE],
                 [ox + 59.0, oy + 1.0],
@@ -861,7 +896,11 @@ fn layout_recipe_block(
                     slot_stacks.clone(),
                 ));
             }
-            decorations.push(DecorationLayout::Arrow { rect: [ox + 62.0, oy + 1.0, 24.0, 16.0], tooltip: None });
+            decorations.push(DecorationLayout::Arrow {
+                rect: [ox + 62.0, oy + 1.0, 24.0, 17.0],
+                tooltip: None,
+                animated: false,
+            });
             slots.push(SlotLayout::item_slot(
                 [ox + 94.0, oy, SLOT_SIZE, SLOT_SIZE],
                 [ox + 95.0, oy + 1.0],
@@ -889,20 +928,20 @@ fn layout_recipe_block(
                 Some(0),
                 left.clone(),
             ));
-            decorations.push(DecorationLayout::Text {
-                pos: [ox + 22.0, oy + 6.0],
-                text: "+".into(),
-                color: 0xFF404040,
-            });
+            decorations.push(DecorationLayout::Plus { rect: [ox + 20.0, oy + 3.0, 13.0, 13.0] });
             slots.push(SlotLayout::item_slot(
-                [ox + 34.0, oy + 1.0, SLOT_SIZE, SLOT_SIZE],
-                [ox + 35.0, oy + 2.0],
+                [ox + 35.0, oy + 1.0, SLOT_SIZE, SLOT_SIZE],
+                [ox + 36.0, oy + 2.0],
                 false,
                 false,
                 Some(1),
                 right.clone(),
             ));
-            decorations.push(DecorationLayout::Arrow { rect: [ox + 58.0, oy + 2.0, 24.0, 16.0], tooltip: None });
+            decorations.push(DecorationLayout::Arrow {
+                rect: [ox + 58.0, oy + 1.0, 24.0, 17.0],
+                tooltip: None,
+                animated: false,
+            });
             slots.push(SlotLayout::item_slot(
                 [ox + 88.0, oy + 1.0, SLOT_SIZE, SLOT_SIZE],
                 [ox + 89.0, oy + 2.0],
@@ -938,7 +977,11 @@ fn layout_recipe_block(
                     bottom.clone(),
                 ));
             }
-            decorations.push(DecorationLayout::Arrow { rect: [ox + 26.0, oy + 10.0, 24.0, 16.0], tooltip: None });
+            decorations.push(DecorationLayout::Arrow {
+                rect: [ox + 26.0, oy + 10.0, 24.0, 17.0],
+                tooltip: None,
+                animated: false,
+            });
             slots.push(SlotLayout::item_slot(
                 [ox + 58.0, oy + 10.0, SLOT_SIZE, SLOT_SIZE],
                 [ox + 59.0, oy + 11.0],
@@ -1038,12 +1081,8 @@ fn layout_recipe_block(
             }
             let has_right = right_fluid.is_some() || !right_items.is_empty();
             if has_right {
-                decorations.push(DecorationLayout::Text {
-                    pos: [cur_x + 1.0, oy + 6.0],
-                    text: "+".into(),
-                    color: 0xFF404040,
-                });
-                cur_x += 10.0;
+                decorations.push(DecorationLayout::Plus { rect: [cur_x + 1.0, oy + 3.0, 13.0, 13.0] });
+                cur_x += 16.0;
                 if let Some(fl) = right_fluid {
                     slots.push(SlotLayout::fluid_slot([cur_x, oy + 1.0, SLOT_SIZE, SLOT_SIZE], false, fl.clone()));
                 } else {
@@ -1060,7 +1099,11 @@ fn layout_recipe_block(
             } else {
                 cur_x += 4.0;
             }
-            decorations.push(DecorationLayout::Arrow { rect: [cur_x, oy + 2.0, 24.0, 16.0], tooltip: None });
+            decorations.push(DecorationLayout::Arrow {
+                rect: [cur_x, oy + 1.0, 24.0, 17.0],
+                tooltip: None,
+                animated: false,
+            });
             let mut out_x = cur_x + 28.0;
             if let Some(item) = output_item {
                 slots.push(SlotLayout::item_slot(
@@ -1094,8 +1137,11 @@ fn layout_recipe_block(
                 vec![input.clone()],
             ));
             let pct = format!("{}%", (chance * 100.0).round() as i32);
-            decorations
-                .push(DecorationLayout::Arrow { rect: [ox + 22.0, oy + 2.0, 24.0, 16.0], tooltip: Some(pct.clone()) });
+            decorations.push(DecorationLayout::Arrow {
+                rect: [ox + 22.0, oy + 1.0, 24.0, 17.0],
+                tooltip: Some(pct.clone()),
+                animated: false,
+            });
             slots.push(SlotLayout::item_slot(
                 [ox + 50.0, oy + 1.0, SLOT_SIZE, SLOT_SIZE],
                 [ox + 51.0, oy + 2.0],
@@ -1187,7 +1233,11 @@ fn layout_recipe_block(
                 }
             }
             let mid_y = oy + ((h as f32 * SLOT_SIZE - 16.0) / 2.0).floor().max(0.0);
-            decorations.push(DecorationLayout::Arrow { rect: [in_end_x + 3.0, mid_y, 24.0, 16.0], tooltip: None });
+            decorations.push(DecorationLayout::Arrow {
+                rect: [in_end_x + 3.0, mid_y, 24.0, 17.0],
+                tooltip: None,
+                animated: false,
+            });
             let mut out_x = in_end_x + 30.0;
             for out in outputs.iter().take(4) {
                 slots.push(SlotLayout::item_slot(
@@ -1234,25 +1284,39 @@ fn layout_recipe_block(
     }
 
     let is_default = defaults.is_default(recipe);
+    // Exact `RecipeDisplay.addButtons` bottom-up stacking (`RecipeDisplay.java:105-127`).
     let (fill_button, tree_button, default_button, resolve_button) = if show_resolve {
         (None, None, None, Some([action_x, action_y, ACTION_BTN_SIZE, ACTION_BTN_SIZE]))
     } else {
-        let mut cur_y = action_y;
-        let fill = if show_fill {
-            let r = [action_x, cur_y, ACTION_BTN_SIZE, ACTION_BTN_SIZE];
-            cur_y += ACTION_BTN_SIZE + 2.0;
-            Some(r)
-        } else {
-            None
-        };
-        let tree = if show_tree {
-            let r = [action_x, cur_y, ACTION_BTN_SIZE, ACTION_BTN_SIZE];
-            cur_y += ACTION_BTN_SIZE + 2.0;
-            Some(r)
-        } else {
-            None
-        };
-        let def_btn = if show_default { Some([action_x, cur_y, ACTION_BTN_SIZE, ACTION_BTN_SIZE]) } else { None };
+        let mut kinds: Vec<u8> = Vec::new();
+        if show_fill {
+            kinds.push(0);
+        }
+        if show_tree {
+            kinds.push(1);
+        }
+        if show_default {
+            kinds.push(2);
+        }
+        let max_rows = (((rh + 10.0) / 14.0).floor() as usize).max(1);
+        let used = kinds.len().min(max_rows);
+        let space = (rh + 8.0 - (used as f32 * 14.0 - 2.0)).clamp(0.0, 8.0);
+        let bottom = oy + rh + 4.0 - 12.0 - (space / 2.0).floor();
+        let mut fill = None;
+        let mut tree = None;
+        let mut def_btn = None;
+        let bx = (ox + recipe.display_width() + 5.0).max(action_x);
+        for (i, k) in kinds.iter().rev().enumerate() {
+            let col = i / max_rows;
+            let row = i % max_rows;
+            let rect = [bx + col as f32 * 14.0, bottom - row as f32 * 14.0, ACTION_BTN_SIZE, ACTION_BTN_SIZE];
+            match k {
+                0 => fill = Some(rect),
+                1 => tree = Some(rect),
+                2 => def_btn = Some(rect),
+                _ => {}
+            }
+        }
         (fill, tree, def_btn, None)
     };
 
@@ -1286,23 +1350,54 @@ fn subtree_depth(node: &TreeNode, max_depth: usize, depth: usize) -> usize {
     1 + node.children.iter().map(|c| subtree_depth(c, max_depth, depth + 1)).max().unwrap_or(0)
 }
 
-/// Recursively place `TreeNodeLayout` boxes and orthogonal connector edges inside `[x0, x1]`.
+fn bom_node_color(node: &TreeNode, crafting_mode: bool) -> u32 {
+    if crafting_mode && node.satisfied {
+        0xFF1ACC80
+    } else if crafting_mode
+        && node.recipe_id.is_some()
+        && !node.children.is_empty()
+        && node.children.iter().any(|c| c.satisfied)
+    {
+        0xFFCC33E6
+    } else {
+        0xFFFFFFFF
+    }
+}
+
+/// Recursively place full-screen `BoMScreen.Node` boxes (`42x22` recipe nodes, `16x16` leaf nodes)
+/// and orthogonal connector lines matching `BoMScreen.java:651-748`.
+#[allow(clippy::too_many_arguments)]
 fn layout_tree_recursive(
     node: &TreeNode,
     x0: f32,
     x1: f32,
-    y: f32,
+    cy: f32,
     row_step: f32,
+    crafting_mode: bool,
     max_depth: usize,
     depth: usize,
     nodes_out: &mut Vec<TreeNodeLayout>,
-    edges_out: &mut Vec<[f32; 4]>,
+    edges_out: &mut Vec<BomEdgeLayout>,
 ) -> f32 {
     let cx = ((x0 + x1) / 2.0).floor();
-    let rect = [cx - 9.0, y, SLOT_SIZE, SLOT_SIZE];
+    let has_box = node.recipe_id.is_some();
+    let (rect, item_pos, category_icon_pos) = if has_box {
+        ([cx - 21.0, cy - 11.0, 42.0, 22.0], [cx + 3.0, cy - 8.0], Some([cx - 18.0, cy - 8.0]))
+    } else {
+        ([cx - 8.0, cy - 8.0, 16.0, 16.0], [cx - 8.0, cy - 8.0], None)
+    };
+
+    let color = bom_node_color(node, crafting_mode);
+    if has_box && node.collapsed {
+        // Short folded stub underneath collapsed node (`BoMScreen.java:707-708`).
+        edges_out.push(BomEdgeLayout { rect: [cx, cy + 11.0, 1.0, 3.0], color });
+    }
+
     nodes_out.push(TreeNodeLayout {
         rect,
-        item_pos: [rect[0] + 1.0, rect[1] + 1.0],
+        item_pos,
+        category_icon_pos,
+        has_box,
         item: node.item.clone(),
         key: node.key.clone(),
         slot_key: node.slot_key.clone(),
@@ -1322,12 +1417,13 @@ fn layout_tree_recursive(
     }
 
     let total_units = subtree_units(node, max_depth, depth) as f32;
-    let span = (x1 - x0).max(SLOT_SIZE);
-    let child_y = y + row_step;
-    let mid_y = (y + SLOT_SIZE + (row_step - SLOT_SIZE) / 2.0).floor();
+    let span = (x1 - x0).max(50.0);
+    let child_cy = cy + row_step;
+    let stem_top = if has_box { cy + 11.0 } else { cy + 9.0 };
+    let mid_y = (cy + row_step * 0.5).floor();
 
-    // Vertical stem down from parent bottom center to midpoint.
-    edges_out.push([cx, y + SLOT_SIZE, 1.0, (mid_y - (y + SLOT_SIZE)).max(1.0)]);
+    // Vertical stem down from parent bottom center to horizontal bar (`BoMScreen.java:710`).
+    edges_out.push(BomEdgeLayout { rect: [cx, stem_top, 1.0, (mid_y - stem_top + 1.0).max(1.0)], color });
 
     let mut cur_x = x0;
     let mut child_centers = Vec::with_capacity(node.children.len());
@@ -1338,24 +1434,25 @@ fn layout_tree_recursive(
             child,
             cur_x,
             cur_x + cw,
-            child_y,
+            child_cy,
             row_step,
+            crafting_mode,
             max_depth,
             depth + 1,
             nodes_out,
             edges_out,
         );
-        // Vertical stem down from midpoint to child top center.
-        edges_out.push([child_cx, mid_y, 1.0, (child_y - mid_y).max(1.0)]);
+        let child_top = if child.recipe_id.is_some() { child_cy - 11.0 } else { child_cy - 11.0 };
+        edges_out.push(BomEdgeLayout { rect: [child_cx, mid_y, 1.0, (child_top - mid_y).max(1.0)], color });
         child_centers.push(child_cx);
         cur_x += cw;
     }
 
-    // Horizontal bar spanning all children at `mid_y`.
+    // Horizontal bar spanning parent and all children at `mid_y` (`BoMScreen.java:694`).
     if let (Some(&first_cx), Some(&last_cx)) = (child_centers.first(), child_centers.last()) {
         let left = first_cx.min(last_cx).min(cx);
         let right = first_cx.max(last_cx).max(cx);
-        edges_out.push([left, mid_y, (right - left + 1.0).max(1.0), 1.0]);
+        edges_out.push(BomEdgeLayout { rect: [left, mid_y, (right - left + 1.0).max(1.0), 1.0], color });
     }
 
     cx
@@ -1363,32 +1460,79 @@ fn layout_tree_recursive(
 
 #[allow(clippy::too_many_arguments)]
 fn compute_bom_layout(
-    recipe: &RecipeEntry,
+    recipe: Option<&RecipeEntry>,
     batches: u32,
     resolutions: &TreeResolutions,
     bom_report: Option<&BomReport>,
     screen_w: f32,
     screen_h: f32,
-    right_panel_left: Option<f32>,
     opts: RecipeScreenOpts,
 ) -> ScreenLayout {
-    let max_tree_depth = 4usize;
-    let tree_units = bom_report.map(|r| subtree_units(&r.tree, max_tree_depth, 0)).unwrap_or(1);
-    let desired_w = (tree_units as f32 * 26.0 + 24.0).clamp(216.0, 290.0);
-    let panel = compute_window_rect_with_opts(screen_w, screen_h, desired_w, right_panel_left, opts);
-    let [x, y, bg_w, bg_h] = panel;
-    let inner_x = x + 8.0;
-    let inner_w = bg_w - 16.0;
-    let cols = ((inner_w / SLOT_SIZE).floor() as usize).max(1);
-
+    // Exact `BoMScreen.java`: full-screen dark canvas (`[0, 0, screen_w, screen_h]`) with centered
+    // pannable/zoomable tree graph, `xN` batch badge beside root, `Total Cost` + mode toggle icon,
+    // `Leftovers` below, and bottom-right `?` help icon.
+    let panel = [0.0, 0.0, screen_w, screen_h];
+    let help_button = [(screen_w - 18.0).max(2.0), (screen_h - 18.0).max(2.0), 16.0, 16.0];
+    let back_button = [6.0, 6.0, 12.0, 12.0];
     let has_custom =
         !resolutions.recipes.is_empty() || !resolutions.substitutions.is_empty() || !resolutions.collapsed.is_empty();
+    let reset_button = has_custom.then_some([22.0, 6.0, 12.0, 12.0]);
 
-    let back_button = [x + 5.0, y + 5.0, 12.0, 12.0];
-    let (category_bar, reset_button) = if has_custom {
-        ([x + 19.0, y + 5.0, bg_w - 38.0, 12.0], Some([x + bg_w - 17.0, y + 5.0, 12.0, 12.0]))
-    } else {
-        ([x + 19.0, y + 5.0, bg_w - 24.0, 12.0], None)
+    let center_x = (screen_w / 2.0 + opts.bom_pan[0]).floor();
+    let center_y = (screen_h / 2.0 + opts.bom_pan[1]).floor();
+
+    let Some(recipe) = recipe else {
+        return ScreenLayout {
+            panel,
+            outer: panel,
+            tabs: Vec::new(),
+            tab_prev: None,
+            tab_next: None,
+            category_bar: [0.0; 4],
+            category_prev: None,
+            category_next: None,
+            category_title_key: "emi.bom.title".into(),
+            category_title_fallback: "Recipe Tree".into(),
+            resolving: false,
+            resolve_raw_button: None,
+            page_bar: None,
+            page_prev: None,
+            page_next: None,
+            page_index: 0,
+            page_count: 1,
+            workstation_strip: None,
+            workstations: Vec::new(),
+            recipes: Vec::new(),
+            bom: Some(BomLayout {
+                is_empty: true,
+                center: [center_x, center_y],
+                back_button,
+                reset_button: None,
+                crafting_mode_button: [0.0; 4],
+                crafting_mode: opts.bom_crafting_mode,
+                help_button,
+                tree_clip: panel,
+                batch_minus: [0.0; 4],
+                batch_plus: [0.0; 4],
+                batch_label_rect: [0.0; 4],
+                batch_label_pos: [0.0; 2],
+                batch_text: String::new(),
+                ideal_batch: 1,
+                root_slot: [0.0; 4],
+                root_item: ItemEntry::plain("minecraft:air"),
+                tree_nodes: Vec::new(),
+                tree_edges: Vec::new(),
+                divider_y: 0.0,
+                raw_header_pos: [0.0; 2],
+                raw_slots: Vec::new(),
+                raw_done: Vec::new(),
+                missing_header_pos: [0.0; 2],
+                missing_slots: Vec::new(),
+                missing_complete_pos: None,
+                leftover_header_pos: None,
+                leftover_slots: Vec::new(),
+            }),
+        };
     };
 
     let root_item = bom_report
@@ -1396,42 +1540,42 @@ fn compute_bom_layout(
         .or_else(|| recipe.primary_output().cloned())
         .unwrap_or_else(|| ItemEntry::plain("minecraft:barrier"));
     let ideal_batch = bom_report.map_or(batches, |r| r.ideal_batch);
-
-    let batch_minus = [inner_x, y + 21.0, 12.0, 12.0];
-    let batch_label_rect = [inner_x + 13.0, y + 21.0, 28.0, 12.0];
-    let batch_label_pos = [inner_x + 16.0, y + 23.0];
-    let batch_plus = [inner_x + 42.0, y + 21.0, 12.0, 12.0];
     let batch_text = format!("x{batches}");
-    let crafting_mode_button = [inner_x + inner_w - 58.0, y + 21.0, 58.0, 12.0];
 
+    let zoom_scale = (1.0 + (opts.bom_zoom.clamp(-3, 3) as f32) * 0.2).clamp(0.5, 1.8);
+    let max_tree_depth = 5usize;
+    let tree_units = bom_report.map(|r| subtree_units(&r.tree, max_tree_depth, 0)).unwrap_or(1);
+    let levels = bom_report.map(|r| subtree_depth(&r.tree, max_tree_depth, 0)).unwrap_or(1).max(1);
+    let row_step = (40.0 * zoom_scale).clamp(28.0, 56.0).floor();
+    let unit_w = (50.0 * zoom_scale).clamp(32.0, 68.0).floor();
+    let tree_w = (tree_units as f32 * unit_w).max(50.0);
+
+    // Exact `BoMScreen.java:85`: `offY = height / -3`, so root starts near top sixth and tree grows downward.
+    // On compact screens (e.g. 240px high at GUI scale 3), auto-fit vertically so `Total Cost` stays visible by default.
+    let default_root_cy = (screen_h / 6.0).floor().max(22.0);
+    let cost_offset_from_root = ((levels - 1) as f32 * row_step + 44.0).floor();
     let has_leftovers = bom_report.is_some_and(|r| !r.leftovers.is_empty());
-    let footer_h = if has_leftovers { 94.0 } else { 66.0 };
-    let tree_top = y + 36.0;
-    let avail_tree_h = (bg_h - 36.0 - footer_h - 8.0).max(24.0);
-    let tree_clip = [inner_x, tree_top - 1.0, inner_w, avail_tree_h + 2.0];
+    let needed_below = cost_offset_from_root + if has_leftovers { 62.0 } else { 22.0 };
+    let auto_root_cy = if default_root_cy + needed_below > screen_h - 6.0 {
+        (screen_h - 6.0 - needed_below).max(20.0).floor()
+    } else {
+        default_root_cy
+    };
+    let root_cy = (auto_root_cy + opts.bom_pan[1]).floor();
+    let tx0 = (center_x - tree_w / 2.0).floor();
 
-    let zoom_scale = 1.0 + (opts.bom_zoom.clamp(-3, 3) as f32) * 0.15;
     let mut tree_nodes = Vec::new();
     let mut tree_edges = Vec::new();
-    let mut root_slot = [inner_x, tree_top, SLOT_SIZE, SLOT_SIZE];
+    let mut root_slot = [center_x - 21.0, root_cy - 11.0, 42.0, 22.0];
 
-    let tree_bottom = if let Some(report) = bom_report {
-        let levels = subtree_depth(&report.tree, max_tree_depth, 0).max(1);
-        let base_step = if levels <= 1 {
-            SLOT_SIZE
-        } else {
-            ((avail_tree_h - SLOT_SIZE) / (levels - 1) as f32).clamp(22.0, 30.0).floor()
-        };
-        let row_step = (base_step * zoom_scale).clamp(20.0, 42.0).floor();
-        let tree_w = ((tree_units as f32 * 24.0 * zoom_scale).max(SLOT_SIZE)).min(inner_w * 2.5);
-        let tx0 = inner_x + ((inner_w - tree_w) / 2.0).floor() + opts.bom_pan[0];
-        let ty0 = tree_top + opts.bom_pan[1];
+    if let Some(report) = bom_report {
         layout_tree_recursive(
             &report.tree,
             tx0,
             tx0 + tree_w,
-            ty0,
+            root_cy,
             row_step,
+            opts.bom_crafting_mode,
             max_tree_depth,
             0,
             &mut tree_nodes,
@@ -1440,58 +1584,54 @@ fn compute_bom_layout(
         if let Some(first) = tree_nodes.first() {
             root_slot = first.rect;
         }
-        tree_nodes
-            .iter()
-            .map(|n| n.rect[1] + n.rect[3])
-            .fold(tree_top + SLOT_SIZE, f32::max)
-            .min(tree_top + avail_tree_h)
-    } else {
-        tree_top + SLOT_SIZE
-    };
+    }
 
-    let divider_y = (tree_bottom + 5.0).min(y + bg_h - footer_h);
-    let mut cur_y = divider_y + 4.0;
-    let raw_header_pos = [inner_x, cur_y];
-    cur_y += 10.0;
+    // Batch count `xN` right beside root node (`BoMScreen.java:103-105`), plus subtle `-`/`+` click rects.
+    let bw = (batch_text.len() as f32 * 6.0 + 12.0).max(24.0);
+    let batch_label_rect = [root_slot[0] + root_slot[2] + 6.0, root_slot[1] + 1.0, bw, 20.0];
+    let batch_label_pos = [batch_label_rect[0] + 6.0, batch_label_rect[1] + 6.0];
+    let batch_minus = [0.0; 4];
+    let batch_plus = [0.0; 4];
+
+    // `Total Cost` row below the tree (`BoMScreen.java:126-156`) + 16x16 Mode toggle icon right beside title.
+    let cost_y = (root_cy + cost_offset_from_root).floor();
+    let raw_header_pos = [center_x, cost_y - 16.0];
+    let crafting_mode_button = [center_x + 30.0, cost_y - 20.0, 16.0, 16.0];
 
     let mut raw_slots = Vec::new();
+    let mut raw_done = Vec::new();
     if let Some(report) = bom_report {
-        for (i, (item, _)) in report.raw_costs.iter().take(cols).enumerate() {
-            let sx = inner_x + i as f32 * SLOT_SIZE;
-            raw_slots.push(([sx, cur_y, SLOT_SIZE, SLOT_SIZE], item.clone()));
-        }
-        cur_y += SLOT_SIZE + 4.0;
-    } else {
-        cur_y += SLOT_SIZE + 4.0;
-    }
-
-    let missing_header_pos = [inner_x, cur_y];
-    cur_y += 10.0;
-
-    let mut missing_slots = Vec::new();
-    let mut missing_complete_pos = None;
-    if let Some(report) = bom_report {
-        if report.missing_costs.is_empty() {
-            missing_complete_pos = Some([inner_x, cur_y + 1.0]);
-            cur_y += 13.0;
-        } else {
-            for (i, (item, _)) in report.missing_costs.iter().take(cols).enumerate() {
-                let sx = inner_x + i as f32 * SLOT_SIZE;
-                missing_slots.push(([sx, cur_y, SLOT_SIZE, SLOT_SIZE], item.clone()));
-            }
-            cur_y += SLOT_SIZE + 4.0;
+        let step = 24.0;
+        let total_w =
+            if report.raw_costs.is_empty() { 0.0 } else { (report.raw_costs.len() as f32 - 1.0) * step + 16.0 };
+        let start_x = (center_x - total_w / 2.0).floor();
+        for (i, (item, needed)) in report.raw_costs.iter().enumerate() {
+            let missing_for_key = report
+                .missing_costs
+                .iter()
+                .find(|(m, _)| m.identity() == item.identity())
+                .map(|(_, c)| *c)
+                .unwrap_or(0);
+            let done = needed.saturating_sub(missing_for_key);
+            let sx = start_x + i as f32 * step;
+            raw_slots.push(([sx, cost_y, 16.0, 16.0], item.clone()));
+            raw_done.push(done);
         }
     }
 
+    // Leftovers row (`BoMScreen.java:167-182`).
     let mut leftover_header_pos = None;
     let mut leftover_slots = Vec::new();
     if let Some(report) = bom_report {
-        if !report.leftovers.is_empty() && cur_y + 28.0 <= y + bg_h - 4.0 {
-            leftover_header_pos = Some([inner_x, cur_y]);
-            cur_y += 10.0;
-            for (i, (item, _)) in report.leftovers.iter().take(cols).enumerate() {
-                let sx = inner_x + i as f32 * SLOT_SIZE;
-                leftover_slots.push(([sx, cur_y, SLOT_SIZE, SLOT_SIZE], item.clone()));
+        if !report.leftovers.is_empty() {
+            let ly = cost_y + 40.0;
+            leftover_header_pos = Some([center_x, ly - 16.0]);
+            let step = 24.0;
+            let total_w = (report.leftovers.len() as f32 - 1.0) * step + 16.0;
+            let start_x = (center_x - total_w / 2.0).floor();
+            for (i, (item, _)) in report.leftovers.iter().enumerate() {
+                let sx = start_x + i as f32 * step;
+                leftover_slots.push(([sx, ly, 16.0, 16.0], item.clone()));
             }
         }
     }
@@ -1502,7 +1642,7 @@ fn compute_bom_layout(
         tabs: Vec::new(),
         tab_prev: None,
         tab_next: None,
-        category_bar,
+        category_bar: [0.0; 4],
         category_prev: None,
         category_next: None,
         category_title_key: "emi.bom.title".into(),
@@ -1518,11 +1658,14 @@ fn compute_bom_layout(
         workstations: Vec::new(),
         recipes: Vec::new(),
         bom: Some(BomLayout {
+            is_empty: false,
+            center: [center_x, center_y],
             back_button,
             reset_button,
             crafting_mode_button,
             crafting_mode: opts.bom_crafting_mode,
-            tree_clip,
+            help_button,
+            tree_clip: panel,
             batch_minus,
             batch_plus,
             batch_label_rect,
@@ -1533,12 +1676,13 @@ fn compute_bom_layout(
             root_item,
             tree_nodes,
             tree_edges,
-            divider_y,
+            divider_y: cost_y - 22.0,
             raw_header_pos,
             raw_slots,
-            missing_header_pos,
-            missing_slots,
-            missing_complete_pos,
+            raw_done,
+            missing_header_pos: [0.0; 2],
+            missing_slots: Vec::new(),
+            missing_complete_pos: None,
             leftover_header_pos,
             leftover_slots,
         }),
@@ -1584,6 +1728,7 @@ pub enum HitTarget {
     BomBack,
     BomResetResolutions,
     BomCraftingMode,
+    BomHelp,
     BomBatchDelta(i32),
     BomIdealBatch,
     BomTreeNode(usize),
@@ -1611,37 +1756,28 @@ pub fn hit_test(layout: &ScreenLayout, mx: f32, my: f32) -> HitTarget {
     }
 
     if let Some(bom) = &layout.bom {
-        if rect_contains(bom.back_button, mx, my) {
-            return HitTarget::BomBack;
+        if rect_contains(bom.help_button, mx, my) {
+            return HitTarget::BomHelp;
         }
-        if bom.reset_button.is_some_and(|r| rect_contains(r, mx, my)) {
-            return HitTarget::BomResetResolutions;
-        }
-        if rect_contains(bom.crafting_mode_button, mx, my) {
-            return HitTarget::BomCraftingMode;
-        }
-        if rect_contains(bom.batch_minus, mx, my) {
-            return HitTarget::BomBatchDelta(-1);
-        }
-        if rect_contains(bom.batch_plus, mx, my) {
-            return HitTarget::BomBatchDelta(1);
-        }
-        if rect_contains(bom.batch_label_rect, mx, my) {
-            return HitTarget::BomIdealBatch;
-        }
-        if rect_contains(bom.tree_clip, mx, my) {
+        if !bom.is_empty {
+            if rect_contains(bom.crafting_mode_button, mx, my) {
+                return HitTarget::BomCraftingMode;
+            }
+            if rect_contains(bom.batch_label_rect, mx, my) {
+                return HitTarget::BomIdealBatch;
+            }
             for (idx, node) in bom.tree_nodes.iter().enumerate() {
                 if rect_contains(node.rect, mx, my) {
                     return HitTarget::BomTreeNode(idx);
                 }
             }
-        }
-        for (rect, item) in bom.raw_slots.iter().chain(&bom.missing_slots).chain(&bom.leftover_slots) {
-            if rect_contains(*rect, mx, my) {
-                return HitTarget::BomItem(item.clone());
+            for (rect, item) in bom.raw_slots.iter().chain(&bom.missing_slots).chain(&bom.leftover_slots) {
+                if rect_contains(*rect, mx, my) {
+                    return HitTarget::BomItem(item.clone());
+                }
             }
         }
-        return if rect_contains(layout.panel, mx, my) { HitTarget::PanelBody } else { HitTarget::Outside };
+        return HitTarget::PanelBody;
     }
 
     if layout.resolve_raw_button.is_some_and(|r| rect_contains(r, mx, my)) {
@@ -1701,7 +1837,7 @@ pub fn hit_test(layout: &ScreenLayout, mx: f32, my: f32) -> HitTarget {
             }
         }
         for dec in &block.decorations {
-            if let DecorationLayout::Arrow { rect, tooltip: Some(tip) } = dec {
+            if let DecorationLayout::Arrow { rect, tooltip: Some(tip), .. } = dec {
                 if rect_contains(*rect, mx, my) {
                     return HitTarget::DecorationTooltip(tip.clone());
                 }

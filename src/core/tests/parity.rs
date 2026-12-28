@@ -446,9 +446,14 @@ fn bug2_recipe_screen_opens_centered_near_top_never_in_right_panel() {
         // MUST NEVER overlap the right-side item panel!
         assert!(x + w <= rp_left - 4.0, "at {sw}x{sh}: panel right edge {} overlaps right sidebar at {rp_left}", x + w);
 
-        // MUST be positioned near the top with top tabs completely visible on screen!
+        // MUST be vertically centered (`RecipeScreen.java:98`: `(height - backgroundHeight) / 2 + 1`)
+        // with top tabs completely visible on screen!
         assert!(y >= 28.0, "y={y} must leave headroom for top tabs");
-        assert!(y <= (sh * 0.16).max(28.0) + 1.0, "y={y} drifted too far down on {sw}x{sh}");
+        let expected_y = (((sh - h) / 2.0).floor() + 1.0).max(28.0);
+        assert!(
+            (y - expected_y).abs() <= 1.0,
+            "y={y} must match RecipeScreen vertical center {expected_y} on {sw}x{sh}"
+        );
         assert_eq!(layout.tabs.len(), 3);
 
         let selected = &layout.tabs[0];
@@ -748,18 +753,23 @@ fn bom_layout_anti_overlap_and_hit_testing() {
     let mut state = RecipeScreenState::bom(pick.clone());
     let report = compute_bom(&index, &pick, 1, &HashMap::new()).unwrap();
 
-    // At 640x360 with right panel starting at 416, BoM panel (w=196) must not overlap right panel!
+    // `BoMScreen.java` is a full-screen interactive canvas (`[0, 0, 640, 360]`) with 42x22 boxed recipe nodes,
+    // `x1` batch badge beside root, `Total Cost` + mode toggle icon, and bottom-right `?` help button.
     let layout = compute_layout(&state, 640.0, 360.0, Some(416.0), Some(&report));
-    assert!(
-        layout.panel[0] + layout.panel[2] <= 412.0,
-        "BoM panel right edge {} must stay clear of right sidebar at 416",
-        layout.panel[0] + layout.panel[2]
-    );
+    assert_eq!(layout.panel, [0.0, 0.0, 640.0, 360.0]);
 
     let bom = layout.bom.as_ref().unwrap();
-    assert_eq!(hit_test(&layout, bom.back_button[0] + 2.0, bom.back_button[1] + 2.0), HitTarget::BomBack);
-    assert_eq!(hit_test(&layout, bom.batch_minus[0] + 2.0, bom.batch_minus[1] + 2.0), HitTarget::BomBatchDelta(-1));
-    assert_eq!(hit_test(&layout, bom.batch_plus[0] + 2.0, bom.batch_plus[1] + 2.0), HitTarget::BomBatchDelta(1));
+    assert!(!bom.is_empty);
+    assert!(bom.tree_nodes[0].has_box);
+    assert_eq!(hit_test(&layout, bom.help_button[0] + 4.0, bom.help_button[1] + 4.0), HitTarget::BomHelp);
+    assert_eq!(
+        hit_test(&layout, bom.crafting_mode_button[0] + 4.0, bom.crafting_mode_button[1] + 4.0),
+        HitTarget::BomCraftingMode
+    );
+    assert_eq!(
+        hit_test(&layout, bom.batch_label_rect[0] + 4.0, bom.batch_label_rect[1] + 4.0),
+        HitTarget::BomIdealBatch
+    );
     assert_eq!(
         hit_test(&layout, bom.raw_slots[0].0[0] + 4.0, bom.raw_slots[0].0[1] + 4.0),
         HitTarget::BomItem(ItemEntry::with_count("minecraft:oak_log", 2))
@@ -1669,13 +1679,12 @@ fn chess_minigame_validates_moves_and_plays_ai_reply() {
 
 #[test]
 fn bom_and_recipe_screen_fit_between_left_and_right_sidebars_on_narrow_screen() {
-    use emi_core::bom::{DefaultRecipes, TreeResolutions, compute_bom_with_defaults};
+    use emi_core::bom::DefaultRecipes;
     use emi_core::config::{ConfigPreset, EmiConfig, SidebarSide};
     use emi_core::layout::{RecipeScreenOpts, compute_layout_full};
     use emi_core::sidebar::{SidebarCounts, SidebarManagerState, compute_sidebar_manager_layout};
 
     let index = build_vanilla_fixture();
-    let pick_rec = index.recipes_for(&ItemEntry::plain("minecraft:wooden_pickaxe"))[0].recipes[0].clone();
     let mut cfg = EmiConfig::default();
     cfg.apply_preset(ConfigPreset::Productive);
 
@@ -1694,22 +1703,14 @@ fn bom_and_recipe_screen_fit_between_left_and_right_sidebars_on_narrow_screen() 
     let right_left = sb.right_panel_left;
     assert!(left_right.is_some() && right_left.is_some());
 
-    let report = compute_bom_with_defaults(
-        &index,
-        &pick_rec,
-        1,
-        &HashMap::new(),
-        &TreeResolutions::default(),
-        &DefaultRecipes::default(),
-    )
-    .expect("bom");
+    let tabs = index.recipes_for(&ItemEntry::plain("minecraft:wooden_pickaxe"));
     let opts = RecipeScreenOpts::from_config(&cfg, true, [0.0, 0.0], 0).with_left_panel_right(left_right);
-    let bom_layout = compute_layout_full(
-        &RecipeScreenState::bom(pick_rec),
+    let rec_layout = compute_layout_full(
+        &RecipeScreenState::recipes(tabs).unwrap(),
         426.0,
         240.0,
         right_left,
-        Some(&report),
+        None,
         None,
         &DefaultRecipes::default(),
         opts,
@@ -1718,15 +1719,15 @@ fn bom_and_recipe_screen_fit_between_left_and_right_sidebars_on_narrow_screen() 
     let lp = left_right.unwrap();
     let rp = right_left.unwrap();
     assert!(
-        bom_layout.panel[0] >= lp,
-        "BoM left edge {} must not overlap left sidebar right edge {}",
-        bom_layout.panel[0],
+        rec_layout.panel[0] >= lp,
+        "RecipeScreen left edge {} must not overlap left sidebar right edge {}",
+        rec_layout.panel[0],
         lp
     );
     assert!(
-        bom_layout.panel[0] + bom_layout.panel[2] <= rp,
-        "BoM right edge {} must not overlap right sidebar left edge {}",
-        bom_layout.panel[0] + bom_layout.panel[2],
+        rec_layout.panel[0] + rec_layout.panel[2] <= rp,
+        "RecipeScreen right edge {} must not overlap right sidebar left edge {}",
+        rec_layout.panel[0] + rec_layout.panel[2],
         rp
     );
 }
