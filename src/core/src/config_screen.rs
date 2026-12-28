@@ -630,6 +630,12 @@ pub fn build_enum_picker(cfg: &EmiConfig, target: EnumTarget) -> EnumPickerState
                 selected: cfg.effect_location == EffectLocation::LeftCompressed,
             },
             EnumChoice {
+                value_key: "right_compressed",
+                label: "Right Compressed",
+                tooltip: "Compact status effect icons to the right of the inventory.",
+                selected: cfg.effect_location == EffectLocation::RightCompressed,
+            },
+            EnumChoice {
                 value_key: "left",
                 label: "Left",
                 tooltip: "Full status effect cards to the left of the inventory.",
@@ -640,6 +646,12 @@ pub fn build_enum_picker(cfg: &EmiConfig, target: EnumTarget) -> EnumPickerState
                 label: "Right",
                 tooltip: "Full status effect cards to the right of the inventory.",
                 selected: cfg.effect_location == EffectLocation::Right,
+            },
+            EnumChoice {
+                value_key: "hidden",
+                label: "Hidden",
+                tooltip: "Hide status effects in the inventory screen.",
+                selected: cfg.effect_location == EffectLocation::Hidden,
             },
         ],
         EnumTarget::FluidUnit => vec![

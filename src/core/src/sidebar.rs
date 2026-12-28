@@ -691,3 +691,22 @@ pub fn hit_test_sidebar_manager(layout: &SidebarManagerLayout, mx: f32, my: f32)
     }
     SidebarHit::Outside
 }
+
+/// Exact GUI bounds (`[x, y, 20, 18]`) of the vanilla green recipe book toggle button in Horizon's
+/// Survival Inventory, Crafting Table, Furnace, Blast Furnace, and Smoker screens.
+pub fn recipe_book_button_rect(
+    screen_id: &str,
+    menu_id: Option<&str>,
+    container_left: f32,
+    screen_h: f32,
+) -> Option<[f32; 4]> {
+    let mid = (screen_h / 2.0).floor();
+    match (screen_id, menu_id) {
+        ("inventory", None | Some("inventory")) => Some([container_left + 104.0, mid - 22.0, 20.0, 18.0]),
+        (_, Some("minecraft:crafting")) => Some([container_left + 5.0, mid - 49.0, 20.0, 18.0]),
+        (_, Some("minecraft:furnace" | "minecraft:blast_furnace" | "minecraft:smoker")) => {
+            Some([container_left + 20.0, mid - 49.0, 20.0, 18.0])
+        }
+        _ => None,
+    }
+}

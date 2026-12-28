@@ -19,22 +19,27 @@
 //!   auto-resolve, fold/raw toggles, ideal batch snapping, and Craft-from-Tree mode (`BoM.craftingMode`).
 
 mod config_ui;
+mod net;
 mod recipes;
+mod reload;
 mod ui;
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use emi_core::bom::{
     BomReport, DefaultRecipes, NodeResolution, SyntheticFavorite, auto_resolve_node, compute_bom_with_defaults,
     compute_synthetic_favorites,
 };
-use emi_core::chess::ChessBoard;
-use emi_core::config::{CheatMode, EmiConfig, ItemOrder, KeyBind, SidebarSide, SidebarType};
+use emi_core::chess::{ChessBoard, Side as ChessSide};
+use emi_core::config::{
+    CheatMode, EffectLocation, EmiConfig, ItemOrder, KeyBind, RecipeBookAction, SidebarSide, SidebarType,
+};
 use emi_core::config_screen::{
     ConfigField, ConfigHit, ConfigMutation, ConfigScreenState, apply_enum_choice, build_enum_picker,
     compute_config_screen_layout, get_int_value, hit_test_config_screen, jump_scroll_offset, mutate_config_field,
 };
+use emi_core::data::EmiPackData;
 use emi_core::history::History;
 use emi_core::layout::{
     HitTarget, RecipeScreenOpts, RecipeScreenState, ResolveTarget, ScreenLayout, compute_layout_full, hit_test,
@@ -42,20 +47,24 @@ use emi_core::layout::{
 };
 use emi_core::loot::{ParsedLootTable, parse_loot_table_json};
 use emi_core::model::{ItemEntry, RecipeEntry, StackKey, format_give_command, format_mod_name};
+use emi_core::net::{ChessAction, ChessPacket, EmiCommandKind};
 use emi_core::recipes::RecipeIndex;
+use emi_core::screenshot::{crop_and_scale_rgba, recipe_screenshot_filename};
 use emi_core::search::{SearchHistory, SearchItem, SearchOptions, SearchQuery};
 use emi_core::sidebar::{
     SidebarCounts, SidebarHit, SidebarManagerLayout, SidebarManagerState, compute_sidebar_manager_layout,
-    hit_test_sidebar_manager,
+    hit_test_sidebar_manager, recipe_book_button_rect,
 };
 use emi_core::transfer::{StationMenu, recipe_fits_station};
 use mod_api::{
-    ClientHost, ClientTickPostEvent, CommandEvent, Config, ConfigKind, ConfigLoadingEvent, ConfigPath,
-    ConfigReloadingEvent, DataLoadContext, Flow, Hooks, HostSide, ItemKey, ItemStack, KeyConflictContext,
-    KeyRegistration, LootTableLoadEvent, RegisterClientCommandsEvent, RegisterConfigsEvent, RenderFramePostEvent,
-    ScreenCharTypedPreEvent, ScreenClosingEvent, ScreenExclusionAreasEvent, ScreenKeyPressedPreEvent,
-    ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent, ScreenMouseDraggedPreEvent,
-    ScreenMouseScrolledPreEvent, ScreenRenderForegroundEvent, ScreenRenderPostEvent, ScreenRenderPreEvent, SoundPlay,
+    AddClientReloadListenersEvent, ClientHost, ClientTickPostEvent, CommandEvent, Config, ConfigKind,
+    ConfigLoadingEvent, ConfigPath, ConfigReloadingEvent, DataLoadContext, Flow, Hooks, HostSide, ItemKey, ItemStack,
+    KeyConflictContext, KeyRegistration, LootTableLoadEvent, PlayerLoggedInEvent, RegisterClientCommandsEvent,
+    RegisterConfigsEvent, RenderFramePostEvent, ScreenCharTypedPreEvent, ScreenClosingEvent, ScreenExclusionAreasEvent,
+    ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent,
+    ScreenMouseDraggedPreEvent, ScreenMouseScrolledPreEvent, ScreenRenderForegroundEvent,
+    ScreenRenderInventoryMobEffectsEvent, ScreenRenderPostEvent, ScreenRenderPreEvent, ScreenshotEvent,
+    ScreenshotImage, ServerHost, SoundPlay,
 };
 
 pub(crate) const ID: &str = "emi";
@@ -149,6 +158,7 @@ enum PendingAction {
     TransferStation { station: StationMenu, recipe: RecipeEntry, max: bool, take_output: bool },
     Give { entry: ItemEntry, full: bool },
     TakeScreenshot,
+    SendChess(ChessPacket),
     SaveConfig,
     SaveFavorites,
     SaveDefaults,
@@ -156,6 +166,13 @@ enum PendingAction {
     SaveLookupHistory,
     ReloadIndex,
     SyncLegacySettings,
+}
+
+#[derive(Clone, Debug)]
+struct PendingRecipeScreenshot {
+    rect: [f32; 4],
+    recipe_id: String,
+    screen_size: [f32; 2],
 }
 
 #[derive(Default)]
@@ -172,6 +189,7 @@ struct State {
     stack_cache: HashMap<StackKey, ItemStack>,
     index: RecipeIndex,
     loaded_loot_gen: u64,
+    loaded_pack_gen: u64,
     all: Vec<(ItemEntry, SearchItem)>,
     shown: Vec<ItemEntry>,
     matched_keys: HashSet<StackKey>,
@@ -185,6 +203,11 @@ struct State {
     crafting_mode_needs: HashSet<StackKey>,
     sidebar_state: SidebarManagerState,
     chess: ChessBoard,
+    chess_opponent: Option<(String, ChessSide)>,
+    server_has_emi: bool,
+    server_cheat_allowed: bool,
+    pending_screenshot: Option<PendingRecipeScreenshot>,
+    screenshot_counter: u32,
 
     query: String,
     search_focused: bool,
@@ -225,6 +248,7 @@ impl Default for State {
             stack_cache: HashMap::new(),
             index: RecipeIndex::default(),
             loaded_loot_gen: 0,
+            loaded_pack_gen: 0,
             all: Vec::new(),
             shown: Vec::new(),
             matched_keys: HashSet::new(),
@@ -238,6 +262,11 @@ impl Default for State {
             crafting_mode_needs: HashSet::new(),
             sidebar_state: SidebarManagerState::default(),
             chess: ChessBoard::default(),
+            chess_opponent: None,
+            server_has_emi: false,
+            server_cheat_allowed: false,
+            pending_screenshot: None,
+            screenshot_counter: 0,
             query: String::new(),
             search_focused: false,
             search_highlight: false,
@@ -271,6 +300,8 @@ impl Default for State {
 struct Emi {
     state: Mutex<State>,
     loot: Mutex<LootStore>,
+    pack_data: Arc<Mutex<reload::PackDataStore>>,
+    net_inbox: Arc<Mutex<net::ClientNetInbox>>,
 }
 
 /// Gives the player `count` of `entry`: directly via `host.give_stack` in creative mode (preserving
@@ -320,6 +351,11 @@ impl State {
         self.stack_cache.clear();
         self.index = RecipeIndex::default();
         self.loaded_loot_gen = 0;
+        self.loaded_pack_gen = 0;
+        self.server_has_emi = false;
+        self.server_cheat_allowed = false;
+        self.chess_opponent = None;
+        self.pending_screenshot = None;
         self.all.clear();
         self.shown.clear();
         self.matched_keys.clear();
@@ -338,7 +374,14 @@ impl State {
         self.pending.clear();
     }
 
-    fn load(&mut self, host: &mut dyn ClientHost, loot_tables: &[ParsedLootTable], loot_gen: u64) {
+    fn load(
+        &mut self,
+        host: &mut dyn ClientHost,
+        loot_tables: &[ParsedLootTable],
+        loot_gen: u64,
+        pack_data: &EmiPackData,
+        pack_gen: u64,
+    ) {
         let ids = host.registry_entries("minecraft:item").unwrap_or_default();
         self.ids.clear();
         self.id_to_key.clear();
@@ -354,9 +397,12 @@ impl State {
         }
 
         self.index = recipes::build_index(host, &self.ids, &self.id_to_key, loot_tables);
+        self.index.apply_pack_data(pack_data);
+        pack_data.apply_to_defaults(&mut self.defaults, &self.index.recipes);
         self.loaded_loot_gen = loot_gen;
+        self.loaded_pack_gen = pack_gen;
 
-        let (items, cache) = recipes::build_item_index(
+        let (mut items, cache) = recipes::build_item_index(
             host,
             &self.ids,
             &self.id_to_key,
@@ -364,6 +410,7 @@ impl State {
             self.config.index_source,
             self.config.item_order,
         );
+        pack_data.apply_to_items(&mut items, &self.index.tags, &|k| host.translate(k).unwrap_or_else(|| k.to_owned()));
         self.all = items;
         self.stack_cache = cache;
         self.refilter();
@@ -812,7 +859,14 @@ impl State {
         }
     }
 
-    fn drain_pending(&mut self, host: &mut dyn ClientHost, loot_tables: &[ParsedLootTable], loot_gen: u64) {
+    fn drain_pending(
+        &mut self,
+        host: &mut dyn ClientHost,
+        loot_tables: &[ParsedLootTable],
+        loot_gen: u64,
+        pack_data: &EmiPackData,
+        pack_gen: u64,
+    ) {
         let actions = std::mem::take(&mut self.pending);
         for action in actions {
             match action {
@@ -836,10 +890,23 @@ impl State {
                     self.refresh_live_inventory_views(host);
                 }
                 PendingAction::Give { entry, full } => {
-                    give_entry(host, &self.id_to_key, &self.stack_cache, &entry, full);
+                    let creative = host.local_player().and_then(|p| p.is_creative(host)).unwrap_or(false);
+                    let mut sent_via_net = false;
+                    if !creative && self.server_has_emi && self.server_cheat_allowed {
+                        if let Some(&key) = self.id_to_key.get(&entry.id) {
+                            let count = if full { host.max_stack_size(key).unwrap_or(64).max(1) } else { 1 };
+                            sent_via_net = net::try_send_create_item(host, &entry, count, full);
+                        }
+                    }
+                    if !sent_via_net {
+                        give_entry(host, &self.id_to_key, &self.stack_cache, &entry, full);
+                    }
                 }
                 PendingAction::TakeScreenshot => {
                     let _ = host.request_screenshot();
+                }
+                PendingAction::SendChess(pkt) => {
+                    let _ = net::send_chess_packet(host, &pkt);
                 }
                 PendingAction::SaveConfig => self.save_config(host),
                 PendingAction::SaveFavorites => self.save_favorites(host),
@@ -847,7 +914,7 @@ impl State {
                 PendingAction::SaveHidden => self.save_hidden(host),
                 PendingAction::SaveLookupHistory => self.save_lookup_history(host),
                 PendingAction::ReloadIndex => {
-                    self.load(host, loot_tables, loot_gen);
+                    self.load(host, loot_tables, loot_gen, pack_data, pack_gen);
                     self.refresh_live_inventory_views(host);
                 }
                 PendingAction::SyncLegacySettings => {
@@ -867,6 +934,13 @@ impl Emi {
             return (Vec::new(), 0);
         };
         (store.tables.values().cloned().collect(), store.generation)
+    }
+
+    fn snapshot_pack_data(&self) -> (EmiPackData, u64) {
+        let Ok(store) = self.pack_data.lock() else {
+            return (EmiPackData::default(), 0);
+        };
+        store.snapshot()
     }
 }
 
@@ -918,6 +992,45 @@ impl Hooks for Emi {
         for mapping in keys {
             registrar.register_key_mapping(mapping);
         }
+        net::register_payloads(registrar, Arc::clone(&self.net_inbox));
+    }
+
+    fn add_client_reload_listeners(&self, _host: &dyn ClientHost, event: &mut AddClientReloadListenersEvent<'_>) {
+        reload::register_reload_listeners(event.listeners, Arc::clone(&self.pack_data));
+    }
+
+    fn player_logged_in(&self, host: &mut dyn ServerHost, event: &mut PlayerLoggedInEvent<'_>) {
+        if let Some(player) = host.player(event.player) {
+            net::send_ping_on_login(host, player);
+        }
+    }
+
+    fn screenshot(&self, _host: &mut dyn ClientHost, event: &mut ScreenshotEvent<'_>) -> Flow {
+        let req = {
+            let Ok(mut state) = self.state.lock() else {
+                return Flow::Continue;
+            };
+            state.pending_screenshot.take().map(|req| {
+                let counter = state.screenshot_counter;
+                state.screenshot_counter = state.screenshot_counter.wrapping_add(1);
+                let scale = state.config.recipe_screenshot_scale as i32;
+                (req, counter, scale)
+            })
+        };
+        if let Some((req, counter, scale)) = req {
+            if let Some((w, h, rgba)) = crop_and_scale_rgba(
+                event.image.width,
+                event.image.height,
+                &event.image.rgba,
+                req.rect,
+                req.screen_size,
+                scale,
+            ) {
+                *event.image = ScreenshotImage::new(w, h, rgba);
+                *event.file_name = recipe_screenshot_filename(&req.recipe_id, counter);
+            }
+        }
+        Flow::Continue
     }
 
     fn register_configs(&self, _: HostSide<'_>, event: &mut RegisterConfigsEvent<'_>) {
@@ -929,6 +1042,7 @@ impl Hooks for Emi {
         event.commands.push(mod_api::Command::new("emi view tree"));
         event.commands.push(mod_api::Command::new("emi tree goal <id:id>"));
         event.commands.push(mod_api::Command::new("emi tree resolution <id:id>"));
+        event.commands.push(mod_api::Command::new("emi chess <player:word>"));
     }
 
     fn command(&self, host: &mut dyn ClientHost, event: &mut CommandEvent<'_>) -> Flow {
@@ -968,6 +1082,20 @@ impl Hooks for Emi {
                     play_click_sound(host);
                 }
             }
+            ["emi", "chess", "ai"] => {
+                state.chess_opponent = None;
+                state.chess.reset();
+                play_click_sound(host);
+            }
+            ["emi", "chess", player] => {
+                state.chess_opponent = Some(((*player).to_owned(), ChessSide::White));
+                state.chess.reset();
+                state.pending.push(PendingAction::SendChess(ChessPacket {
+                    peer_name: (*player).to_owned(),
+                    action: ChessAction::Invite,
+                }));
+                play_click_sound(host);
+            }
             _ => {}
         }
         Flow::Cancel
@@ -1003,6 +1131,7 @@ impl Hooks for Emi {
             return;
         }
         let (loot_tables, loot_gen) = self.snapshot_loot();
+        let (pack_data, pack_gen) = self.snapshot_pack_data();
         let mut state = self.state.lock().unwrap();
         match event.key {
             CHEAT => {
@@ -1023,7 +1152,7 @@ impl Hooks for Emi {
                     state.config.item_order = ItemOrder::from_choice(choice as usize);
                     state.save_config(host);
                     if !state.all.is_empty() {
-                        state.load(host, &loot_tables, loot_gen);
+                        state.load(host, &loot_tables, loot_gen, &pack_data, pack_gen);
                     }
                 }
             }
@@ -1043,6 +1172,12 @@ impl Hooks for Emi {
 
     fn client_tick_post(&self, host: &mut dyn ClientHost, _: &mut ClientTickPostEvent) {
         let (loot_tables, loot_gen) = self.snapshot_loot();
+        let (pack_data, pack_gen) = self.snapshot_pack_data();
+        let (net_ping, net_cmds, net_chess) = if let Ok(mut inbox) = self.net_inbox.lock() {
+            (inbox.ping.take(), std::mem::take(&mut inbox.commands), std::mem::take(&mut inbox.chess))
+        } else {
+            (None, Vec::new(), Vec::new())
+        };
         let mut state = self.state.lock().unwrap();
         state.tick_counter = state.tick_counter.wrapping_add(1);
 
@@ -1053,15 +1188,75 @@ impl Hooks for Emi {
             return;
         }
 
-        state.drain_pending(host, &loot_tables, loot_gen);
+        if let Some(ping) = net_ping {
+            state.server_has_emi = true;
+            state.server_cheat_allowed = ping.cheat_allowed;
+        }
+        for cmd in net_cmds {
+            match cmd.kind {
+                EmiCommandKind::ViewRecipe => {
+                    if let Some(rec) = state.index.get_by_id(&cmd.arg).cloned() {
+                        let tabs =
+                            vec![emi_core::model::CategoryTab { category: rec.category.clone(), recipes: vec![rec] }];
+                        if let Some(screen) = RecipeScreenState::recipes(tabs) {
+                            state.history.open(screen);
+                            state.search_focused = false;
+                        }
+                    }
+                }
+                EmiCommandKind::ViewTree => state.open_active_tree(),
+                EmiCommandKind::TreeGoal => {
+                    if let Some(rec) = state.index.get_by_id(&cmd.arg).cloned() {
+                        state.open_bom(rec);
+                    }
+                }
+                EmiCommandKind::TreeResolution => {
+                    if let Some(rec) = state.index.get_by_id(&cmd.arg).cloned() {
+                        state.defaults.toggle(&rec);
+                        state.pending.push(PendingAction::SaveDefaults);
+                    }
+                }
+            }
+        }
+        for pkt in net_chess {
+            match pkt.action {
+                ChessAction::Invite => {
+                    state.chess_opponent = Some((pkt.peer_name.clone(), ChessSide::Black));
+                    state.chess.reset();
+                    state.pending.push(PendingAction::SendChess(ChessPacket {
+                        peer_name: pkt.peer_name,
+                        action: ChessAction::Accept,
+                    }));
+                }
+                ChessAction::Accept => {
+                    if state.chess_opponent.as_ref().is_some_and(|(n, _)| n.eq_ignore_ascii_case(&pkt.peer_name)) {
+                        state.chess.reset();
+                    }
+                }
+                ChessAction::Move { from, to, .. } => {
+                    if state.chess_opponent.as_ref().is_some_and(|(n, _)| n.eq_ignore_ascii_case(&pkt.peer_name)) {
+                        state.chess.apply_remote_move(from as usize, to as usize);
+                    }
+                }
+                ChessAction::Restart => {
+                    if state.chess_opponent.as_ref().is_some_and(|(n, _)| n.eq_ignore_ascii_case(&pkt.peer_name)) {
+                        state.chess.reset();
+                    }
+                }
+            }
+        }
 
-        let needs_reload = state.all.is_empty() || (loot_gen != 0 && state.loaded_loot_gen != loot_gen);
+        state.drain_pending(host, &loot_tables, loot_gen, &pack_data, pack_gen);
+
+        let needs_reload = state.all.is_empty()
+            || (loot_gen != 0 && state.loaded_loot_gen != loot_gen)
+            || (pack_gen != 0 && state.loaded_pack_gen != pack_gen);
         if needs_reload {
             let first_load = state.all.is_empty();
             if first_load {
                 state.load_persistent_data(host);
             }
-            state.load(host, &loot_tables, loot_gen);
+            state.load(host, &loot_tables, loot_gen, &pack_data, pack_gen);
             if first_load {
                 // Re-filter with loaded favorites/hidden now that `id_to_key` is populated.
                 state.load_persistent_data(host);
@@ -1085,9 +1280,10 @@ impl Hooks for Emi {
 
     fn render_frame_post(&self, host: &mut dyn ClientHost, _: &mut RenderFramePostEvent) {
         let (loot_tables, loot_gen) = self.snapshot_loot();
+        let (pack_data, pack_gen) = self.snapshot_pack_data();
         if let Ok(mut state) = self.state.try_lock() {
             if !state.pending.is_empty() {
-                state.drain_pending(host, &loot_tables, loot_gen);
+                state.drain_pending(host, &loot_tables, loot_gen, &pack_data, pack_gen);
             }
         }
     }
@@ -1148,6 +1344,46 @@ impl Hooks for Emi {
         if state.is_emi_screen_open() { Flow::Cancel } else { Flow::Continue }
     }
 
+    fn screen_render_inventory_mob_effects(
+        &self,
+        _host: &dyn ClientHost,
+        event: &mut ScreenRenderInventoryMobEffectsEvent<'_>,
+    ) -> Flow {
+        let Ok(state) = self.state.try_lock() else {
+            return Flow::Continue;
+        };
+        if !state.config.enabled {
+            return Flow::Continue;
+        }
+        if state.is_emi_screen_open() {
+            return Flow::Cancel;
+        }
+        let container_w = event.screen.rect[2].round() as i32;
+        match state.config.effect_location {
+            EffectLocation::Top | EffectLocation::Hidden => Flow::Cancel,
+            EffectLocation::Right => {
+                event.compact = event.available_space < 120;
+                event.horizontal_offset = 0;
+                Flow::Continue
+            }
+            EffectLocation::RightCompressed => {
+                event.compact = true;
+                event.horizontal_offset = 0;
+                Flow::Continue
+            }
+            EffectLocation::LeftCompressed => {
+                event.compact = true;
+                event.horizontal_offset = -(container_w + 4 + 32);
+                Flow::Continue
+            }
+            EffectLocation::Left => {
+                event.compact = false;
+                event.horizontal_offset = -(container_w + 4 + 120);
+                Flow::Continue
+            }
+        }
+    }
+
     fn screen_render_foreground(&self, host: &dyn ClientHost, event: &mut ScreenRenderForegroundEvent<'_>) {
         if !is_supported_screen(event.screen.id) {
             return;
@@ -1178,12 +1414,24 @@ impl Hooks for Emi {
             event.screen.id,
         );
 
-        let sb_layout = state.current_sidebar_layout();
+        let top_effects_rect = if state.config.effect_location == EffectLocation::Top {
+            ui::draw_top_mob_effects(host, event.draw, event.screen.id, event.screen.rect)
+        } else {
+            None
+        };
+
+        let mut ext = state.filtered_exclusions();
+        if let Some(r) = top_effects_rect {
+            ext.push(r);
+        }
+        let sb_layout = state.current_sidebar_layout_with_container(state.last_container_rect, &ext);
         state.last_own_exclusions = sb_layout.exclusion_areas();
+        if let Some(r) = top_effects_rect {
+            state.last_own_exclusions.push(r);
+        }
         state.last_left_panel_right = sb_layout.panel(SidebarSide::Left).map(|p| p.panel[0] + p.panel[2]);
         state.last_right_panel_left = sb_layout.right_panel_left;
 
-        let ext = state.filtered_exclusions();
         let data = state.sidebar_data(host);
         ui::draw_sidebar_manager(
             host,
@@ -1316,22 +1564,34 @@ impl Hooks for Emi {
             return;
         }
 
-        // 3. Normal Inventory / Creative screen sidebar tooltips
+        // 3. Normal Inventory / Creative screen sidebar & top-effects tooltips
         if state.config.enabled {
-            let sb_layout = state.current_sidebar_layout();
-            let data = state.sidebar_data(host);
-            let is_creative = host.local_player().and_then(|p| p.is_creative(host)).unwrap_or(false);
-            ui::draw_sidebar_tooltip(
-                host,
-                event.draw,
-                &state.config,
-                &sb_layout,
-                &data,
-                &state.id_to_key,
-                &state.stack_cache,
-                is_creative,
-                event.screen.mouse,
-            );
+            let mut drew_tooltip = false;
+            if state.config.effect_location == EffectLocation::Top {
+                drew_tooltip = ui::draw_top_mob_effects_tooltip(
+                    host,
+                    event.draw,
+                    event.screen.id,
+                    event.screen.rect,
+                    event.screen.mouse,
+                );
+            }
+            if !drew_tooltip {
+                let sb_layout = state.current_sidebar_layout();
+                let data = state.sidebar_data(host);
+                let is_creative = host.local_player().and_then(|p| p.is_creative(host)).unwrap_or(false);
+                ui::draw_sidebar_tooltip(
+                    host,
+                    event.draw,
+                    &state.config,
+                    &sb_layout,
+                    &data,
+                    &state.id_to_key,
+                    &state.stack_cache,
+                    is_creative,
+                    event.screen.mouse,
+                );
+            }
         } else if let Some(start) = state.disabled_toast_start {
             let elapsed = state.tick_counter.saturating_sub(start);
             if elapsed < 160 {
@@ -1621,7 +1881,20 @@ impl Hooks for Emi {
                     state.search_focused = false;
                     if kind == SidebarType::Chess {
                         play_click_sound(host);
-                        if right_click {
+                        if let Some((opponent, my_side)) = state.chess_opponent.clone() {
+                            if right_click {
+                                state.chess.reset();
+                                state.pending.push(PendingAction::SendChess(ChessPacket {
+                                    peer_name: opponent,
+                                    action: ChessAction::Restart,
+                                }));
+                            } else if let Some((from, to)) = state.chess.click_square_multiplayer(index, my_side) {
+                                state.pending.push(PendingAction::SendChess(ChessPacket {
+                                    peer_name: opponent,
+                                    action: ChessAction::Move { from: from as u8, to: to as u8, promo: 0 },
+                                }));
+                            }
+                        } else if right_click {
                             state.chess.reset();
                         } else {
                             state.chess.click_square(index);
@@ -1709,6 +1982,50 @@ impl Hooks for Emi {
         }
 
         if !state.history.is_open() {
+            // Intercept vanilla recipe book button click when `recipe_book_action` is configured.
+            if !right_click && state.config.recipe_book_action != RecipeBookAction::Default {
+                if let Some(btn_rect) = recipe_book_button_rect(
+                    event.screen.id,
+                    event.screen.menu,
+                    event.screen.rect[0],
+                    state.last_screen_size[1],
+                ) {
+                    if rect_contains(btn_rect, mx, my) {
+                        play_click_sound(host);
+                        match state.config.recipe_book_action {
+                            RecipeBookAction::ToggleCraftables => {
+                                let target_side =
+                                    [SidebarSide::Right, SidebarSide::Left, SidebarSide::Top, SidebarSide::Bottom]
+                                        .into_iter()
+                                        .find(|&s| state.config.sidebar(s).pages.contains(&SidebarType::Craftables));
+                                if let Some(side) = target_side {
+                                    let sb_cfg = state.config.sidebar(side).clone();
+                                    let active = state.sidebar_state.side(side).active_type(&sb_cfg);
+                                    if active == Some(SidebarType::Craftables) {
+                                        if sb_cfg.pages.contains(&SidebarType::Index) {
+                                            state.sidebar_state.side_mut(side).focus_type(&sb_cfg, SidebarType::Index);
+                                        } else {
+                                            state.sidebar_state.side_mut(side).cycle_type(&sb_cfg, 1);
+                                        }
+                                    } else {
+                                        state.sidebar_state.side_mut(side).focus_type(&sb_cfg, SidebarType::Craftables);
+                                    }
+                                    state.refresh_live_inventory_views(host);
+                                }
+                            }
+                            RecipeBookAction::ToggleVisibility => {
+                                state.config.enabled = !state.config.enabled;
+                                state.search_focused = false;
+                                state.disabled_toast_start =
+                                    if state.config.enabled { None } else { Some(state.tick_counter) };
+                                state.pending.push(PendingAction::SaveConfig);
+                            }
+                            RecipeBookAction::Default => {}
+                        }
+                        return Flow::Cancel;
+                    }
+                }
+            }
             return Flow::Continue;
         }
 
@@ -1873,8 +2190,15 @@ impl Hooks for Emi {
                 }
                 Flow::Cancel
             }
-            HitTarget::ScreenshotButton { .. } => {
+            HitTarget::ScreenshotButton { recipe_index, .. } => {
                 play_click_sound(host);
+                if let Some(block) = layout.recipes.iter().find(|b| b.recipe_index == recipe_index) {
+                    state.pending_screenshot = Some(PendingRecipeScreenshot {
+                        rect: block.background_rect,
+                        recipe_id: block.recipe_id.clone(),
+                        screen_size: state.last_screen_size,
+                    });
+                }
                 state.pending.push(PendingAction::TakeScreenshot);
                 Flow::Cancel
             }

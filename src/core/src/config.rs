@@ -603,37 +603,45 @@ impl RecipeBookAction {
 /// Where status effect icons are positioned relative to container screens (`ui.effect-location`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EffectLocation {
-    Right,
-    LeftCompressed,
-    Left,
     Top,
+    LeftCompressed,
+    RightCompressed,
+    Left,
+    Right,
+    Hidden,
 }
 
 impl EffectLocation {
     pub fn next(self) -> Self {
         match self {
-            Self::Right => Self::LeftCompressed,
-            Self::LeftCompressed => Self::Left,
-            Self::Left => Self::Top,
-            Self::Top => Self::Right,
+            Self::Top => Self::LeftCompressed,
+            Self::LeftCompressed => Self::RightCompressed,
+            Self::RightCompressed => Self::Left,
+            Self::Left => Self::Right,
+            Self::Right => Self::Hidden,
+            Self::Hidden => Self::Top,
         }
     }
 
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Right => "right",
-            Self::LeftCompressed => "left_compressed",
-            Self::Left => "left",
             Self::Top => "top",
+            Self::LeftCompressed => "left_compressed",
+            Self::RightCompressed => "right_compressed",
+            Self::Left => "left",
+            Self::Right => "right",
+            Self::Hidden => "hidden",
         }
     }
 
     pub fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().replace('-', "_").as_str() {
-            "right" => Some(Self::Right),
-            "left_compressed" => Some(Self::LeftCompressed),
-            "left" => Some(Self::Left),
             "top" => Some(Self::Top),
+            "left_compressed" => Some(Self::LeftCompressed),
+            "right_compressed" => Some(Self::RightCompressed),
+            "left" => Some(Self::Left),
+            "right" => Some(Self::Right),
+            "hidden" => Some(Self::Hidden),
             _ => None,
         }
     }
@@ -1091,7 +1099,7 @@ impl Default for EmiConfig {
             search_tags_by_default: false,
 
             recipe_book_action: RecipeBookAction::Default,
-            effect_location: EffectLocation::Right,
+            effect_location: EffectLocation::Top,
             show_hover_overlay: true,
             append_mod_id: true,
             append_item_mod_id: true,

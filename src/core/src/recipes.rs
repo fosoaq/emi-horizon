@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use crate::data::{CategoryProperties, CategorySort, EmiPackData, category_canonical_id};
 use crate::model::{CategoryTab, ItemEntry, RecipeCategory, RecipeEntry, RecipeKind};
 
 /// Normalize a shaped crafting recipe (`width x height`) into EMI's 3x3 grid (`[Vec<ItemEntry>; 9]`).
@@ -80,6 +81,8 @@ pub struct RecipeIndex {
     pub tags: BTreeMap<String, Vec<String>>,
     /// Reverse map: item id -> tag names it belongs to (sorted).
     pub item_tags: HashMap<String, Vec<String>>,
+    /// Optional category ordering/sorting overrides from `emi/category/properties/*.json`.
+    pub category_properties: HashMap<String, CategoryProperties>,
 }
 
 impl RecipeIndex {
@@ -94,7 +97,30 @@ impl RecipeIndex {
             list.sort();
             list.dedup();
         }
-        Self { recipes, tags, item_tags }
+        Self { recipes, tags, item_tags, category_properties: HashMap::new() }
+    }
+
+    /// Apply parsed EMI resource/data-pack overrides (`recipe/filters`, `recipe/additions`,
+    /// `tag/exclusions`, and `category/properties`).
+    pub fn apply_pack_data(&mut self, pack: &EmiPackData) {
+        if !pack.recipe_filters.is_empty() {
+            self.recipes.retain(|r| !pack.recipe_filters.iter().any(|f| f.matches(r)));
+        }
+        for add in &pack.recipe_additions {
+            if !self.recipes.iter().any(|r| r.id == add.id) {
+                self.recipes.push(add.clone());
+            }
+        }
+        if !pack.tag_exclusions.global.is_empty() || !pack.tag_exclusions.by_type.is_empty() {
+            self.tags.retain(|tag_id, _| !pack.tag_exclusions.is_excluded(tag_id));
+            for list in self.item_tags.values_mut() {
+                list.retain(|tag_id| !pack.tag_exclusions.is_excluded(tag_id));
+            }
+            self.item_tags.retain(|_, list| !list.is_empty());
+        }
+        if !pack.category_properties.is_empty() {
+            self.category_properties = pack.category_properties.clone();
+        }
     }
 
     /// Recipes that PRODUCE `picked`, grouped into EMI-ordered category tabs.
@@ -114,7 +140,7 @@ impl RecipeIndex {
                 by_cat.entry(recipe.category.clone()).or_default().push(recipe.clone());
             }
         }
-        finalize_tabs(by_cat, None)
+        finalize_tabs(by_cat, None, &self.category_properties)
     }
 
     /// Recipes that USE `picked` (as an input ingredient OR as a workstation), grouped into
@@ -138,7 +164,7 @@ impl RecipeIndex {
                 by_cat.entry(recipe.category.clone()).or_default().push(recipe.clone());
             }
         }
-        let mut tabs = finalize_tabs(by_cat, Some(picked));
+        let mut tabs = finalize_tabs(by_cat, Some(picked), &self.category_properties);
 
         // Append Tags tab at the end of Uses if this item belongs to known tags.
         if let Some(tag_names) = self.item_tags.get(&picked.id) {
@@ -176,7 +202,7 @@ impl RecipeIndex {
                 by_cat.entry(recipe.category.clone()).or_default().push(recipe.clone());
             }
         }
-        finalize_tabs(by_cat, None)
+        finalize_tabs(by_cat, None, &self.category_properties)
     }
 
     /// All recipes across all categories (exact port of `EmiApi.displayAllRecipes`).
@@ -187,7 +213,7 @@ impl RecipeIndex {
                 by_cat.entry(recipe.category.clone()).or_default().push(recipe.clone());
             }
         }
-        finalize_tabs(by_cat, None)
+        finalize_tabs(by_cat, None, &self.category_properties)
     }
 
     /// Recipes that PRODUCE `fluid_id` (fluid containers, modded fluid machines, world interactions).
@@ -201,7 +227,7 @@ impl RecipeIndex {
                 by_cat.entry(recipe.category.clone()).or_default().push(recipe.clone());
             }
         }
-        finalize_tabs(by_cat, None)
+        finalize_tabs(by_cat, None, &self.category_properties)
     }
 
     /// Recipes that USE `fluid_id` as a fluid input.
@@ -215,7 +241,7 @@ impl RecipeIndex {
                 by_cat.entry(recipe.category.clone()).or_default().push(recipe.clone());
             }
         }
-        finalize_tabs(by_cat, None)
+        finalize_tabs(by_cat, None, &self.category_properties)
     }
 
     /// Look up all members of a specific tag (`EmiTagRecipe`).
@@ -283,7 +309,7 @@ impl RecipeIndex {
                 by_cat.entry(recipe.category.clone()).or_default().push(recipe.clone());
             }
         }
-        finalize_tabs(by_cat, None)
+        finalize_tabs(by_cat, None, &self.category_properties)
     }
 
     /// Find the vanilla/Horizon stonecutter button index (`0..N`) for `recipe_id` when `input_id`
@@ -358,11 +384,16 @@ fn first_output_id(recipe: &RecipeEntry) -> &str {
 fn finalize_tabs(
     by_cat: BTreeMap<RecipeCategory, Vec<RecipeEntry>>,
     uses_context: Option<&ItemEntry>,
+    props: &HashMap<String, CategoryProperties>,
 ) -> Vec<CategoryTab> {
-    by_cat
+    let mut tabs: Vec<(i32, usize, CategoryTab)> = by_cat
         .into_iter()
         .filter(|(_, list)| !list.is_empty())
-        .map(|(category, mut recipes)| {
+        .enumerate()
+        .map(|(orig_idx, (category, mut recipes))| {
+            let cat_id = category_canonical_id(&category);
+            let cat_prop = props.get(&cat_id);
+            let order = cat_prop.and_then(|p| p.order).unwrap_or(0);
             if let Some(picked) = uses_context {
                 // `EmiApi.pruneUses`: sort by smallest presence first, then canonical category order.
                 recipes.sort_by(|a, b| {
@@ -371,6 +402,29 @@ fn finalize_tabs(
                         .then_with(|| first_output_id(a).cmp(first_output_id(b)))
                         .then_with(|| a.id.cmp(&b.id))
                 });
+            } else if let Some(sort_override) = cat_prop.and_then(|p| p.sort) {
+                match sort_override {
+                    CategorySort::None => {}
+                    CategorySort::InputThenOutput => {
+                        recipes.sort_by(|a, b| {
+                            first_input_id(a)
+                                .cmp(first_input_id(b))
+                                .then_with(|| first_output_id(a).cmp(first_output_id(b)))
+                                .then_with(|| a.id.cmp(&b.id))
+                        });
+                    }
+                    CategorySort::OutputThenInput => {
+                        recipes.sort_by(|a, b| {
+                            first_output_id(a)
+                                .cmp(first_output_id(b))
+                                .then_with(|| first_input_id(a).cmp(first_input_id(b)))
+                                .then_with(|| a.id.cmp(&b.id))
+                        });
+                    }
+                    CategorySort::Identifier => {
+                        recipes.sort_by(|a, b| a.id.cmp(&b.id));
+                    }
+                }
             } else {
                 match category {
                     RecipeCategory::Stonecutting | RecipeCategory::Smithing => {
@@ -421,7 +475,9 @@ fn finalize_tabs(
                     }
                 }
             }
-            CategoryTab { category, recipes }
+            (order, orig_idx, CategoryTab { category, recipes })
         })
-        .collect()
+        .collect();
+    tabs.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    tabs.into_iter().map(|(_, _, tab)| tab).collect()
 }

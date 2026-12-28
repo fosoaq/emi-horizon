@@ -294,6 +294,7 @@ pub struct WorkstationLayout {
 pub struct TreeNodeLayout {
     pub rect: [f32; 4],
     pub item_pos: [f32; 2],
+    pub icon_size: f32,
     pub category_icon_pos: Option<[f32; 2]>,
     pub has_box: bool,
     pub item: ItemEntry,
@@ -1409,6 +1410,7 @@ fn layout_tree_recursive(
     x1: f32,
     cy: f32,
     row_step: f32,
+    zoom_scale: f32,
     crafting_mode: bool,
     max_depth: usize,
     depth: usize,
@@ -1417,21 +1419,33 @@ fn layout_tree_recursive(
 ) -> f32 {
     let cx = ((x0 + x1) / 2.0).floor();
     let has_box = node.recipe_id.is_some();
+    let icon_size = (16.0 * zoom_scale).round().clamp(8.0, 28.0);
+    let box_w = (42.0 * zoom_scale).round().clamp(22.0, 74.0);
+    let box_h = (22.0 * zoom_scale).round().clamp(12.0, 38.0);
+    let half_w = (box_w / 2.0).floor();
+    let half_h = (box_h / 2.0).floor();
+    let half_icon = (icon_size / 2.0).floor();
+    let pad = (3.0 * zoom_scale).round().max(1.0);
     let (rect, item_pos, category_icon_pos) = if has_box {
-        ([cx - 21.0, cy - 11.0, 42.0, 22.0], [cx + 3.0, cy - 8.0], Some([cx - 18.0, cy - 8.0]))
+        (
+            [cx - half_w, cy - half_h, box_w, box_h],
+            [cx + half_w - pad - icon_size, cy - half_icon],
+            Some([cx - half_w + pad, cy - half_icon]),
+        )
     } else {
-        ([cx - 8.0, cy - 8.0, 16.0, 16.0], [cx - 8.0, cy - 8.0], None)
+        ([cx - half_icon, cy - half_icon, icon_size, icon_size], [cx - half_icon, cy - half_icon], None)
     };
 
     let color = bom_node_color(node, crafting_mode);
     if has_box && node.collapsed {
         // Short folded stub underneath collapsed node (`BoMScreen.java:707-708`).
-        edges_out.push(BomEdgeLayout { rect: [cx, cy + 11.0, 1.0, 3.0], color });
+        edges_out.push(BomEdgeLayout { rect: [cx, cy + half_h, 1.0, (3.0 * zoom_scale).round().max(2.0)], color });
     }
 
     nodes_out.push(TreeNodeLayout {
         rect,
         item_pos,
+        icon_size,
         category_icon_pos,
         has_box,
         item: node.item.clone(),
@@ -1453,9 +1467,9 @@ fn layout_tree_recursive(
     }
 
     let total_units = subtree_units(node, max_depth, depth) as f32;
-    let span = (x1 - x0).max(50.0);
+    let span = (x1 - x0).max(box_w + 8.0);
     let child_cy = cy + row_step;
-    let stem_top = if has_box { cy + 11.0 } else { cy + 9.0 };
+    let stem_top = if has_box { cy + half_h } else { cy + half_icon + 1.0 };
     let mid_y = (cy + row_step * 0.5).floor();
 
     // Vertical stem down from parent bottom center to horizontal bar (`BoMScreen.java:710`).
@@ -1472,13 +1486,14 @@ fn layout_tree_recursive(
             cur_x + cw,
             child_cy,
             row_step,
+            zoom_scale,
             crafting_mode,
             max_depth,
             depth + 1,
             nodes_out,
             edges_out,
         );
-        let child_top = if child.recipe_id.is_some() { child_cy - 11.0 } else { child_cy - 11.0 };
+        let child_top = if child.recipe_id.is_some() { child_cy - half_h } else { child_cy - half_icon - 1.0 };
         edges_out.push(BomEdgeLayout { rect: [child_cx, mid_y, 1.0, (child_top - mid_y).max(1.0)], color });
         child_centers.push(child_cx);
         cur_x += cw;
@@ -1611,6 +1626,7 @@ fn compute_bom_layout(
             tx0 + tree_w,
             root_cy,
             row_step,
+            zoom_scale,
             opts.bom_crafting_mode,
             max_tree_depth,
             0,

@@ -1885,3 +1885,249 @@ fn config_enum_screen_and_scrollbar_drag_work() {
     assert!(parsed.recipe_screenshot_button);
     assert_eq!(parsed.recipe_screenshot_scale, 3);
 }
+
+#[test]
+fn recipe_screenshot_crops_scales_and_sanitizes_filenames() {
+    use emi_core::screenshot::{crop_and_scale_rgba, recipe_screenshot_filename};
+
+    // Build a 16x16 framebuffer representing an 8x8 GUI (2x scale).
+    // Fill GUI rect [2, 2, 4, 3] (fb pixels [4..12, 4..10]) with bright red (255, 0, 0, 255).
+    let mut fb = vec![0u8; 16 * 16 * 4];
+    for y in 4..10 {
+        for x in 4..12 {
+            let i = (y * 16 + x) * 4;
+            fb[i..i + 4].copy_from_slice(&[255, 0, 0, 255]);
+        }
+    }
+
+    // scale = 0 -> native framebuffer crop (8x6), all red
+    let (w0, h0, px0) = crop_and_scale_rgba(16, 16, &fb, [2.0, 2.0, 4.0, 3.0], [8.0, 8.0], 0).unwrap();
+    assert_eq!((w0, h0), (8, 6));
+    assert!(px0.chunks_exact(4).all(|c| c == [255, 0, 0, 255]));
+
+    // scale = 3 -> nearest-neighbor scaled to 12x9 (4*3 x 3*3), all red
+    let (w3, h3, px3) = crop_and_scale_rgba(16, 16, &fb, [2.0, 2.0, 4.0, 3.0], [8.0, 8.0], 3).unwrap();
+    assert_eq!((w3, h3), (12, 9));
+    assert!(px3.chunks_exact(4).all(|c| c == [255, 0, 0, 255]));
+
+    // Filename sanitization matches EmiScreenshotRecorder
+    assert_eq!(
+        recipe_screenshot_filename("minecraft:brewing/potion_water_nether_wart", 0),
+        "emi/minecraft_brewing_potion_water_nether_wart.png"
+    );
+    assert_eq!(recipe_screenshot_filename("minecraft:oak_planks", 2), "emi/minecraft_oak_planks_2.png");
+}
+
+#[test]
+fn emi_pack_data_loaders_apply_aliases_stacks_defaults_exclusions_filters_and_additions() {
+    use emi_core::bom::DefaultRecipes;
+    use emi_core::data::EmiPackData;
+    use emi_core::search::{SearchItem, SearchQuery};
+
+    let mut pack = EmiPackData::default();
+    pack.parse_aliases_json(
+        r#"{"aliases":[{"stacks":["item:minecraft:crafting_table"],"text":["workbench","crafter bench"]}]}"#,
+    );
+    pack.parse_index_stacks_json(
+        r#"{"added":[{"stack":"item:minecraft:barrier","after":"item:minecraft:crafting_table"}],"removed":["item:minecraft:dirt"],"filters":["/^minecraft:command_/"]}"#,
+    );
+    pack.parse_recipe_defaults_json(r#"{"added":["minecraft:oak_planks"]}"#);
+    pack.parse_tag_exclusions_json(r#"{"exclusions":["minecraft:hidden_tag"]}"#);
+    pack.parse_category_properties_json(r#"{"minecraft:smelting":{"order":-10,"sort":"identifier"}}"#);
+    pack.parse_recipe_filters_json(r#"{"filters":[{"id":"minecraft:drop_me"}]}"#);
+    pack.parse_recipe_addition_json(
+        "emi:oak_info",
+        r#"{"type":"emi:info","stacks":["item:minecraft:oak_planks"],"text":["Used for building."]}"#,
+    );
+    pack.parse_recipe_addition_json(
+        "emi:mud_wi",
+        r#"{"type":"emi:world_interaction","left":"item:minecraft:dirt","right":"fluid:minecraft:water","output":"item:minecraft:mud"}"#,
+    );
+
+    // Apply to RecipeIndex
+    let mk_craft = |id: &str, inp: &str, out: &str, count: u32| {
+        let mut slots: [Vec<ItemEntry>; 9] = Default::default();
+        slots[0] = vec![ItemEntry::plain(inp)];
+        RecipeEntry {
+            id: id.into(),
+            category: RecipeCategory::Crafting,
+            kind: RecipeKind::Crafting {
+                slots,
+                output: ItemEntry::with_count(out, count),
+                shapeless: true,
+                note: String::new(),
+            },
+            transferable: true,
+            supports_tree: true,
+        }
+    };
+    let mut tags = BTreeMap::new();
+    tags.insert("minecraft:hidden_tag".into(), vec!["minecraft:oak_planks".into()]);
+    tags.insert("minecraft:planks".into(), vec!["minecraft:oak_planks".into()]);
+    let mut index = RecipeIndex::new(
+        vec![
+            mk_craft("minecraft:oak_planks", "minecraft:oak_log", "minecraft:oak_planks", 4),
+            mk_craft("minecraft:drop_me", "minecraft:stone", "minecraft:oak_planks", 1),
+            RecipeEntry {
+                id: "minecraft:smelt_oak".into(),
+                category: RecipeCategory::Smelting,
+                kind: RecipeKind::Cooking {
+                    input: vec![ItemEntry::plain("minecraft:oak_log")],
+                    output: ItemEntry::plain("minecraft:oak_planks"),
+                    experience: Some(0.1),
+                    ticks: Some(200),
+                    infini_burn: false,
+                },
+                transferable: true,
+                supports_tree: true,
+            },
+        ],
+        tags.clone(),
+    );
+    index.apply_pack_data(&pack);
+
+    // Recipe filter removed `minecraft:drop_me`; additions added Info + WorldInteraction
+    assert!(index.get_by_id("minecraft:drop_me").is_none());
+    assert!(index.get_by_id("emi:/generated/oak_info").is_some());
+    assert!(index.get_by_id("emi:/generated/mud_wi").is_some());
+    // Excluded tag removed
+    assert!(!index.tags.contains_key("minecraft:hidden_tag"));
+    assert!(index.tags.contains_key("minecraft:planks"));
+    // Category property order=-10 moved Smelting ahead of Crafting!
+    let tabs = index.recipes_for(&ItemEntry::plain("minecraft:oak_planks"));
+    assert_eq!(tabs[0].category, RecipeCategory::Smelting);
+
+    // Defaults applied
+    let mut defaults = DefaultRecipes::default();
+    pack.apply_to_defaults(&mut defaults, &index.recipes);
+    assert_eq!(
+        defaults.by_output.get(&StackKey::plain("minecraft:oak_planks")).map(String::as_str),
+        Some("minecraft:oak_planks")
+    );
+
+    // Index stacks + aliases applied
+    let mut items = vec![
+        (
+            ItemEntry::plain("minecraft:crafting_table"),
+            SearchItem::new(StackKey::plain("minecraft:crafting_table"), "Crafting Table", &[]),
+        ),
+        (ItemEntry::plain("minecraft:dirt"), SearchItem::new(StackKey::plain("minecraft:dirt"), "Dirt", &[])),
+        (
+            ItemEntry::plain("minecraft:command_block"),
+            SearchItem::new(StackKey::plain("minecraft:command_block"), "Command Block", &[]),
+        ),
+    ];
+    pack.apply_to_items(&mut items, &index.tags, &|k| k.to_owned());
+    let ids: Vec<&str> = items.iter().map(|(e, _)| e.id.as_str()).collect();
+    assert_eq!(ids, vec!["minecraft:crafting_table", "minecraft:barrier"]);
+    let q = SearchQuery::parse("workbench");
+    assert!(q.matches(&items[0].1, false));
+}
+
+#[test]
+fn multiplayer_emi_packets_roundtrip_and_reject_malformed_bytes() {
+    use emi_core::net::{ChessAction, ChessPacket, CommandPacket, CreateItemPacket, EmiCommandKind, PingPacket};
+
+    let ping = PingPacket { cheat_allowed: true };
+    assert_eq!(PingPacket::decode(&ping.encode()), Some(ping));
+
+    let create = CreateItemPacket {
+        mode: 0,
+        item_id: "minecraft:potion".into(),
+        count: 1,
+        components_json: r#"{"minecraft:potion_contents":{"potion":"minecraft:water"}}"#.into(),
+    };
+    assert_eq!(CreateItemPacket::decode(&create.encode()), Some(create));
+    assert!(CreateItemPacket::decode(&[0, 0, 0, 0, 0]).is_none()); // count == 0 rejected
+
+    let cmd = CommandPacket { kind: EmiCommandKind::TreeGoal, arg: "minecraft:piston".into() };
+    assert_eq!(CommandPacket::decode(&cmd.encode()), Some(cmd));
+
+    let chess = ChessPacket { peer_name: "Steve".into(), action: ChessAction::Move { from: 12, to: 28, promo: 0 } };
+    assert_eq!(ChessPacket::decode(&chess.encode()), Some(chess));
+}
+
+#[test]
+fn recipe_book_button_rect_matches_horizon_vanilla_screens() {
+    use emi_core::sidebar::recipe_book_button_rect;
+
+    assert_eq!(recipe_book_button_rect("inventory", None, 232.0, 360.0), Some([336.0, 158.0, 20.0, 18.0]));
+    assert_eq!(
+        recipe_book_button_rect("inventory", Some("minecraft:crafting"), 232.0, 360.0),
+        Some([237.0, 131.0, 20.0, 18.0])
+    );
+    assert_eq!(
+        recipe_book_button_rect("inventory", Some("minecraft:furnace"), 232.0, 360.0),
+        Some([252.0, 131.0, 20.0, 18.0])
+    );
+    assert_eq!(recipe_book_button_rect("creative", None, 222.0, 360.0), None);
+}
+
+#[test]
+fn effect_location_variants_and_bom_zoom_scale_node_icons() {
+    use std::collections::HashMap;
+
+    use emi_core::bom::DefaultRecipes;
+    use emi_core::config::{EffectLocation, EmiConfig};
+    use emi_core::layout::{RecipeScreenOpts, compute_layout_full};
+
+    assert_eq!(EmiConfig::default().effect_location, EffectLocation::Top);
+    for raw in ["top", "left_compressed", "right_compressed", "left", "right", "hidden"] {
+        let parsed = EffectLocation::parse(raw).expect(raw);
+        assert_eq!(parsed.as_str(), raw);
+    }
+
+    let planks = RecipeEntry {
+        id: "minecraft:oak_planks".into(),
+        category: RecipeCategory::Crafting,
+        kind: RecipeKind::Crafting {
+            shapeless: true,
+            slots: std::array::from_fn(
+                |i| if i == 0 { vec![ItemEntry::plain("minecraft:oak_log")] } else { Vec::new() },
+            ),
+            output: ItemEntry::with_count("minecraft:oak_planks", 4),
+            note: String::new(),
+        },
+        transferable: true,
+        supports_tree: true,
+    };
+    let index = RecipeIndex::new(vec![planks.clone()], BTreeMap::new());
+    let state = RecipeScreenState::bom(planks.clone());
+    let bom = compute_bom(&index, &planks, 1, &HashMap::new()).unwrap();
+
+    let zoom_out = compute_layout_full(
+        &state,
+        640.0,
+        360.0,
+        None,
+        Some(&bom),
+        None,
+        &DefaultRecipes::default(),
+        RecipeScreenOpts { bom_zoom: -2, ..RecipeScreenOpts::default() },
+    );
+    let zoom_norm = compute_layout_full(
+        &state,
+        640.0,
+        360.0,
+        None,
+        Some(&bom),
+        None,
+        &DefaultRecipes::default(),
+        RecipeScreenOpts { bom_zoom: 0, ..RecipeScreenOpts::default() },
+    );
+    let zoom_in = compute_layout_full(
+        &state,
+        640.0,
+        360.0,
+        None,
+        Some(&bom),
+        None,
+        &DefaultRecipes::default(),
+        RecipeScreenOpts { bom_zoom: 2, ..RecipeScreenOpts::default() },
+    );
+    let s_out = zoom_out.bom.unwrap().tree_nodes[0].icon_size;
+    let s_norm = zoom_norm.bom.unwrap().tree_nodes[0].icon_size;
+    let s_in = zoom_in.bom.unwrap().tree_nodes[0].icon_size;
+    assert!(s_out < s_norm && s_norm < s_in, "expected scaled BoM icons: {s_out} < {s_norm} < {s_in}");
+    assert_eq!(s_norm, 16.0);
+}
