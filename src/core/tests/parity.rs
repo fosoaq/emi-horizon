@@ -1358,3 +1358,375 @@ fn all_translation_files_are_valid_and_match_english_keys() {
         assert!(missing.is_empty() && extra.is_empty(), "{file} mismatch: missing={missing:?}, extra={extra:?}");
     }
 }
+
+// =========================================================================
+// PARITY CLAIM 16: EmiConfig Persistence, Presets & KeyBinds
+// =========================================================================
+
+#[test]
+fn emi_config_roundtrip_and_presets_preserve_all_settings() {
+    use emi_core::config::{
+        CheatMode, ConfigPreset, EmiConfig, FluidUnit, HeaderType, HorizontalAlign, IndexSource, ItemOrder, KeyBind,
+        SidebarSide, SidebarSubpanel, SidebarTheme, SidebarType, VerticalAlign,
+    };
+
+    let mut cfg = EmiConfig::default();
+    cfg.enabled = false;
+    cfg.cheat_mode = CheatMode::True;
+    cfg.index_source = IndexSource::CreativePlusRegistered;
+    cfg.item_order = ItemOrder::Name;
+    cfg.fluid_unit = FluidUnit::Liters;
+    cfg.center_search_bar = false;
+    cfg.workstation_location = SidebarSide::Left;
+    cfg.left_sidebar.pages = vec![SidebarType::Favorites, SidebarType::Craftables];
+    cfg.left_sidebar.subpanels = vec![SidebarSubpanel { kind: SidebarType::LookupHistory, rows: 3 }];
+    cfg.left_sidebar.columns = 6;
+    cfg.left_sidebar.margins = [4, 4, 4, 4];
+    cfg.left_sidebar.align_h = HorizontalAlign::Center;
+    cfg.left_sidebar.align_v = VerticalAlign::Bottom;
+    cfg.left_sidebar.header = HeaderType::Invisible;
+    cfg.left_sidebar.theme = SidebarTheme::Modern;
+    cfg.binds.toggle_visibility = KeyBind::ctrl_shift("key.keyboard.e");
+    cfg.edit_mode = true;
+
+    let text = cfg.to_text();
+    let parsed = EmiConfig::from_text(&text);
+    assert_eq!(parsed, cfg);
+
+    // Fluid units formatting
+    assert_eq!(FluidUnit::Millibuckets.format_amount(1000), "1B");
+    assert_eq!(FluidUnit::Liters.format_amount(1000), "1L");
+    assert_eq!(FluidUnit::Liters.format_amount(250), "250mL");
+    assert_eq!(FluidUnit::Droplets.format_amount(1000), "81k");
+
+    // KeyBind matching (Ctrl and macOS Super bit 8 both match Ctrl)
+    let kb = KeyBind::ctrl("key.keyboard.o");
+    assert!(kb.matches("key.keyboard.o", 2));
+    assert!(kb.matches("key.keyboard.o", 8));
+    assert!(!kb.matches("key.keyboard.o", 0));
+
+    // Presets
+    let mut p = EmiConfig::default();
+    p.apply_preset(ConfigPreset::Productive);
+    assert_eq!(p.left_sidebar.theme, SidebarTheme::Modern);
+    assert_eq!(p.left_sidebar.subpanels.len(), 1);
+    p.apply_preset(ConfigPreset::LowDistraction);
+    assert_eq!(p.right_sidebar.pages[0], SidebarType::Empty);
+    assert_eq!(p.empty_search_sidebar_focus, SidebarType::Empty);
+    p.apply_preset(ConfigPreset::Defaults);
+    assert_eq!(p, EmiConfig::default());
+}
+
+// =========================================================================
+// PARITY CLAIM 17: In-Game EMI Config Screen Layout, Search & Mutations
+// =========================================================================
+
+#[test]
+fn config_screen_filters_mutates_resets_and_hit_tests() {
+    use emi_core::config::{EmiConfig, SidebarTheme};
+    use emi_core::config_screen::{
+        ConfigField, ConfigHit, ConfigMutation, ConfigScreenState, ConfigTab, compute_config_screen_layout,
+        hit_test_config_screen, mutate_config_field,
+    };
+
+    let mut cfg = EmiConfig::default();
+    let mut cs = ConfigScreenState::open(&cfg);
+    let layout = compute_config_screen_layout(&cfg, &cs, 640.0, 360.0);
+    assert!(layout.rows.len() > 30, "config screen must expose all EMI options");
+    assert_eq!(hit_test_config_screen(&layout, layout.done_btn[0] + 5.0, layout.done_btn[1] + 5.0), ConfigHit::Done);
+
+    // Search filters rows live
+    cs.search = "fluid".into();
+    let filtered = compute_config_screen_layout(&cfg, &cs, 640.0, 360.0);
+    assert!(filtered.rows.iter().any(|r| r.field == ConfigField::FluidUnit));
+    assert!(filtered.rows.len() < 5);
+
+    // Tab filtering + mutations + reset
+    cs.search.clear();
+    cs.active_tab = ConfigTab::Sidebars;
+    let reload = mutate_config_field(
+        &mut cfg,
+        ConfigField::SidebarTheme(emi_core::config::SidebarSide::Left),
+        ConfigMutation::Primary { right_click: false },
+    );
+    assert!(!reload);
+    assert_eq!(cfg.left_sidebar.theme, SidebarTheme::Vanilla);
+    let sb_layout = compute_config_screen_layout(&cfg, &cs, 640.0, 360.0);
+    let theme_row = sb_layout
+        .rows
+        .iter()
+        .find(|r| r.field == ConfigField::SidebarTheme(emi_core::config::SidebarSide::Left))
+        .expect("left sidebar theme row");
+    assert!(theme_row.reset_btn.is_some(), "modified setting must show Reset button");
+
+    mutate_config_field(
+        &mut cfg,
+        ConfigField::SidebarTheme(emi_core::config::SidebarSide::Left),
+        ConfigMutation::Reset,
+    );
+    assert_eq!(cfg.left_sidebar.theme, SidebarTheme::Transparent);
+}
+
+// =========================================================================
+// PARITY CLAIM 18: Extended Search ($tooltip, /regex/, SearchOptions, History)
+// =========================================================================
+
+#[test]
+fn search_supports_tooltip_regex_options_and_history() {
+    use emi_core::search::{SearchHistory, SearchItem, SearchOptions, SearchQuery};
+
+    let sword = SearchItem::with_tooltip(
+        StackKey::plain("minecraft:diamond_sword"),
+        "Diamond Sword",
+        "Sharpness V +7 Attack Damage",
+        &["minecraft:swords".into()],
+    );
+    let apple = SearchItem::with_tooltip(
+        StackKey::plain("minecraft:apple"),
+        "Apple",
+        "Restores 4 hunger",
+        &["minecraft:foods".into()],
+    );
+
+    // $tooltip search
+    let q_tip = SearchQuery::parse("$sharpness");
+    assert!(q_tip.matches(&sword, false));
+    assert!(!q_tip.matches(&apple, false));
+
+    // /regex/ search (anchored, wildcard, alternation)
+    let q_re = SearchQuery::parse("/^diamond_.*$/");
+    assert!(q_re.matches(&sword, false));
+    assert!(!q_re.matches(&apple, false));
+
+    let q_alt = SearchQuery::parse("/sword|apple/");
+    assert!(q_alt.matches(&sword, false));
+    assert!(q_alt.matches(&apple, false));
+
+    // SearchOptions toggles tooltip inclusion in default search
+    let q_plain = SearchQuery::parse("sharpness");
+    assert!(q_plain.matches_with_options(
+        &sword,
+        false,
+        SearchOptions { search_tooltip_by_default: true, ..Default::default() }
+    ));
+    assert!(!q_plain.matches_with_options(
+        &sword,
+        false,
+        SearchOptions { search_tooltip_by_default: false, ..Default::default() }
+    ));
+
+    // SearchHistory Up/Down navigation
+    let mut hist = SearchHistory::default();
+    hist.push("diamond");
+    hist.push("@minecraft");
+    assert_eq!(hist.up("cur").as_deref(), Some("@minecraft"));
+    assert_eq!(hist.up("cur").as_deref(), Some("diamond"));
+    assert_eq!(hist.down().as_deref(), Some("@minecraft"));
+    assert_eq!(hist.down().as_deref(), Some("cur"));
+}
+
+// =========================================================================
+// PARITY CLAIM 19: Unified 4-Side SidebarManager, Subpanels & Corner Buttons
+// =========================================================================
+
+#[test]
+fn unified_sidebar_manager_lays_out_sidebars_subpanels_search_and_buttons() {
+    use emi_core::config::{ConfigPreset, EmiConfig, SidebarSide, SidebarType};
+    use emi_core::sidebar::{
+        SidebarCounts, SidebarHit, SidebarManagerState, compute_sidebar_manager_layout, hit_test_sidebar_manager,
+    };
+
+    let mut cfg = EmiConfig::default();
+    cfg.apply_preset(ConfigPreset::Productive);
+    let runtime = SidebarManagerState::default();
+    let counts = SidebarCounts { index: 500, craftables: 14, favorites: 6, lookup_history: 5, craft_history: 2 };
+
+    let layout =
+        compute_sidebar_manager_layout(&cfg, &runtime, counts, true, 640.0, 360.0, [232.0, 97.0, 176.0, 166.0], &[]);
+    assert!(layout.config_btn.is_some());
+    assert!(layout.tree_btn.is_some());
+    assert!(layout.search_box.is_some());
+
+    let left = layout.panel(SidebarSide::Left).expect("left sidebar");
+    assert_eq!(left.kind, SidebarType::Favorites);
+    assert_eq!(left.subpanels.len(), 1, "Productive preset adds Craftables subpanel");
+    assert_eq!(left.subpanels[0].kind, SidebarType::Craftables);
+
+    let right = layout.panel(SidebarSide::Right).expect("right sidebar");
+    assert_eq!(right.kind, SidebarType::Index);
+    assert!(right.cycle_btn.is_some(), "right sidebar with 2 pages has cycle header");
+    assert!(right.panel[0] >= 232.0 + 176.0, "right sidebar must stay right of container");
+
+    let cfg_btn = layout.config_btn.unwrap();
+    assert_eq!(hit_test_sidebar_manager(&layout, cfg_btn[0] + 5.0, cfg_btn[1] + 5.0), SidebarHit::ConfigButton);
+    let sb = layout.search_box.unwrap();
+    assert_eq!(hit_test_sidebar_manager(&layout, sb[0] + 5.0, sb[1] + 5.0), SidebarHit::SearchBox);
+
+    // Disabled EMI hides everything cleanly
+    cfg.enabled = false;
+    let hidden_layout =
+        compute_sidebar_manager_layout(&cfg, &runtime, counts, true, 640.0, 360.0, [232.0, 97.0, 176.0, 166.0], &[]);
+    assert!(hidden_layout.panels.is_empty());
+    assert!(hidden_layout.search_box.is_none());
+}
+
+// =========================================================================
+// PARITY CLAIM 20: Anvil, Grinding, Info Categories, Defaults & Craft-from-Tree
+// =========================================================================
+
+#[test]
+fn anvil_grinding_defaults_cost_per_batch_and_crafting_mode_work() {
+    use emi_core::bom::{
+        CraftState, DefaultRecipes, TreeResolutions, compute_bom_with_defaults, compute_cost_per_batch,
+        compute_synthetic_favorites,
+    };
+    use emi_core::config::SidebarSide;
+    use emi_core::layout::{RecipeScreenOpts, compute_layout_full};
+
+    let mut index = build_vanilla_fixture();
+    index.recipes.push(RecipeEntry {
+        id: "emi:anvil/repair_mat/wooden_pickaxe".into(),
+        category: RecipeCategory::AnvilRepairing,
+        kind: RecipeKind::Anvil {
+            left: vec![ItemEntry::plain("minecraft:wooden_pickaxe")],
+            right: vec![ItemEntry::plain("minecraft:oak_planks")],
+            output: ItemEntry::plain("minecraft:wooden_pickaxe"),
+            note: "restores durability".into(),
+        },
+        transferable: false,
+        supports_tree: false,
+    });
+    index.recipes.push(RecipeEntry {
+        id: "emi:grinding/disenchant/wooden_pickaxe".into(),
+        category: RecipeCategory::Grinding,
+        kind: RecipeKind::Grinding {
+            top: vec![ItemEntry::plain("minecraft:wooden_pickaxe")],
+            bottom: Vec::new(),
+            output: ItemEntry::plain("minecraft:wooden_pickaxe"),
+            xp_range: Some((2, 10)),
+            note: "removes enchantments".into(),
+        },
+        transferable: false,
+        supports_tree: false,
+    });
+
+    // Category ordering: Crafting < AnvilRepairing < Grinding < Brewing
+    let tabs = index.recipes_for(&ItemEntry::plain("minecraft:wooden_pickaxe"));
+    let cats: Vec<&RecipeCategory> = tabs.iter().map(|t| &t.category).collect();
+    assert_eq!(cats, vec![&RecipeCategory::Crafting, &RecipeCategory::AnvilRepairing, &RecipeCategory::Grinding]);
+
+    // DefaultRecipes persistence & cost per batch
+    let pick_rec = tabs[0].recipes[0].clone();
+    let mut defaults = DefaultRecipes::default();
+    assert!(defaults.toggle(&pick_rec));
+    assert!(defaults.is_default(&pick_rec));
+    let roundtrip = DefaultRecipes::from_lines(&defaults.to_lines());
+    assert_eq!(roundtrip, defaults);
+
+    let cost = compute_cost_per_batch(&index, &pick_rec, &defaults);
+    assert!(cost.iter().any(|(it, c)| it.id == "minecraft:oak_log" && *c >= 1));
+
+    // Craft-from-Tree synthetic favorites
+    let mut inv = HashMap::new();
+    inv.insert(StackKey::plain("minecraft:oak_log"), 2);
+    let report =
+        compute_bom_with_defaults(&index, &pick_rec, 1, &inv, &TreeResolutions::default(), &defaults).expect("bom");
+    let syn = compute_synthetic_favorites(&index, &report, &inv);
+    assert!(syn.iter().any(|s| s.item.id == "minecraft:oak_planks" && s.state == CraftState::Craftable));
+
+    // Workstation location LEFT places workstation strip to the left of the panel
+    let mut opts = RecipeScreenOpts::default();
+    opts.workstation_location = SidebarSide::Left;
+    let state = RecipeScreenState::recipes(tabs).unwrap();
+    let layout = compute_layout_full(&state, 640.0, 360.0, None, None, None, &defaults, opts);
+    let ws = layout.workstation_strip.expect("left workstation strip");
+    assert!(ws[0] < layout.panel[0]);
+    assert!(layout.recipes[0].default_button.is_some());
+    assert!(layout.recipes[0].is_default);
+}
+
+// =========================================================================
+// PARITY CLAIM 21: EmiChess Sidebar Minigame
+// =========================================================================
+
+#[test]
+fn chess_minigame_validates_moves_and_plays_ai_reply() {
+    use emi_core::chess::{ChessBoard, Side};
+
+    let mut board = ChessBoard::default();
+    assert_eq!(board.turn, Side::White);
+    // e2 pawn (row 6, col 4 -> idx 52) can advance 1 or 2 squares
+    let moves = board.legal_moves_from(52);
+    assert!(moves.contains(&44));
+    assert!(moves.contains(&36));
+
+    assert!(board.click_square(52)); // select e2
+    assert!(board.click_square(36)); // move to e4 -> AI immediately replies for Black
+    assert_eq!(board.turn, Side::White);
+    assert!(board.squares[36].is_some());
+    assert!(board.last_move.is_some());
+}
+
+#[test]
+fn bom_and_recipe_screen_fit_between_left_and_right_sidebars_on_narrow_screen() {
+    use emi_core::bom::{DefaultRecipes, TreeResolutions, compute_bom_with_defaults};
+    use emi_core::config::{ConfigPreset, EmiConfig, SidebarSide};
+    use emi_core::layout::{RecipeScreenOpts, compute_layout_full};
+    use emi_core::sidebar::{SidebarCounts, SidebarManagerState, compute_sidebar_manager_layout};
+
+    let index = build_vanilla_fixture();
+    let pick_rec = index.recipes_for(&ItemEntry::plain("minecraft:wooden_pickaxe"))[0].recipes[0].clone();
+    let mut cfg = EmiConfig::default();
+    cfg.apply_preset(ConfigPreset::Productive);
+
+    let counts = SidebarCounts { index: 500, craftables: 4, favorites: 4, lookup_history: 0, craft_history: 0 };
+    let sb = compute_sidebar_manager_layout(
+        &cfg,
+        &SidebarManagerState::default(),
+        counts,
+        true,
+        426.0,
+        240.0,
+        [125.0, 37.0, 176.0, 166.0],
+        &[],
+    );
+    let left_right = sb.panel(SidebarSide::Left).map(|p| p.panel[0] + p.panel[2]);
+    let right_left = sb.right_panel_left;
+    assert!(left_right.is_some() && right_left.is_some());
+
+    let report = compute_bom_with_defaults(
+        &index,
+        &pick_rec,
+        1,
+        &HashMap::new(),
+        &TreeResolutions::default(),
+        &DefaultRecipes::default(),
+    )
+    .expect("bom");
+    let opts = RecipeScreenOpts::from_config(&cfg, true, [0.0, 0.0], 0).with_left_panel_right(left_right);
+    let bom_layout = compute_layout_full(
+        &RecipeScreenState::bom(pick_rec),
+        426.0,
+        240.0,
+        right_left,
+        Some(&report),
+        None,
+        &DefaultRecipes::default(),
+        opts,
+    );
+
+    let lp = left_right.unwrap();
+    let rp = right_left.unwrap();
+    assert!(
+        bom_layout.panel[0] >= lp,
+        "BoM left edge {} must not overlap left sidebar right edge {}",
+        bom_layout.panel[0],
+        lp
+    );
+    assert!(
+        bom_layout.panel[0] + bom_layout.panel[2] <= rp,
+        "BoM right edge {} must not overlap right sidebar left edge {}",
+        bom_layout.panel[0] + bom_layout.panel[2],
+        rp
+    );
+}

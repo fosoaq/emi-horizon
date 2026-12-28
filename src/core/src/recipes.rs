@@ -305,6 +305,46 @@ impl RecipeIndex {
         }
         None
     }
+
+    /// Recipes craftable right now from `inventory` (used by `SidebarType::Craftables`).
+    /// When `open_station` is `Some`, filters to recipes supported by that station (plus player 2x2/3x3
+    /// crafting on inventory/crafting table), deduplicated by output identity.
+    pub fn craftable_recipes(
+        &self,
+        inventory: &HashMap<crate::model::StackKey, u32>,
+        open_station: Option<crate::transfer::StationMenu>,
+    ) -> Vec<(ItemEntry, String)> {
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for recipe in &self.recipes {
+            if !recipe.supports_tree {
+                continue;
+            }
+            let station_ok = match open_station {
+                Some(station) => station.supports_category(&recipe.category),
+                None => matches!(recipe.category, RecipeCategory::Crafting),
+            };
+            if !station_ok {
+                continue;
+            }
+            if !crate::bom::can_craft_recipe(recipe, inventory) {
+                continue;
+            }
+            if let Some(primary) = recipe.primary_output() {
+                let key = primary.identity();
+                if seen.insert(key) {
+                    out.push((primary.clone(), recipe.id.clone()));
+                }
+            }
+        }
+        out.sort_by(|a, b| a.0.id.cmp(&b.0.id).then_with(|| a.1.cmp(&b.1)));
+        out
+    }
+
+    /// All tree-capable recipes in the index (for `Ctrl+R` random recipe tree).
+    pub fn tree_recipes_all(&self) -> Vec<&RecipeEntry> {
+        self.recipes.iter().filter(|r| r.supports_tree && r.primary_output().is_some()).collect()
+    }
 }
 
 fn first_input_id(recipe: &RecipeEntry) -> &str {

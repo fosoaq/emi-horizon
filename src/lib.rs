@@ -1,73 +1,82 @@
 //! EMI for Horizon: an item and recipe viewer ported from EMI (https://github.com/emilyploszaj/emi, MIT).
 //!
-//! Behaviour follows original EMI:
-//! - Searchable item list in the right sidebar (`@mod`, `#tag`, `-negation`, `a | b`, `"quotes"`,
-//!   `*favorites`), including a dedicated right-hand searchable item panel on Creative screens, and
-//!   a dedicated left-hand Favourites sidebar beside inventory, container, and creative screens.
-//! - Left click (or `View Recipes`, default `R`) opens the centered near-top EMI Recipe Screen showing
-//!   the actual recipes that produce the item (Crafting -> Smelting -> Blasting -> Smoking -> Campfire
-//!   -> Stonecutting -> Smithing -> Brewing -> World Interaction -> Composting -> Fuel -> Block Drops
-//!   -> Mob Drops -> Chest Loot -> Modded), while keeping both sidebars visible and interactive.
-//! - Right click (or `View Uses`, default `U`) opens Uses (sorted by smallest ingredient presence, plus
-//!   workstation uses & complete item tags including tags no recipe references).
-//! - Fluid inputs, outputs, and fluid container interactions rendered with Horizon's native fluid draw.
-//! - `+` Fill button on crafting AND workstation recipes (Furnace, Blast Furnace, Smoker, Stonecutter,
-//!   Smithing Table, Brewing Stand; Shift for max; hovering `+` highlights missing slots in red).
-//! - `T` Interactive Recipe Tree (Bill of Materials) with node-by-node tree graph, alternative recipe
-//!   resolution picker, fold/raw toggles, ideal batch snapping, and leftover-aware totals.
-//! - Full Back/Forward navigation history (rebindable Back key / Mouse 4 & 5) and Escape to close.
-//! - Rebindable keys in Options > Controls (`View Recipes`, `View Uses`, `Toggle Favorite`, `History Back`).
-//! - Component-aware favorites persisted between sessions; cheat mode gives stacks preserving components.
+//! Built entirely on Horizon's public `mod_api` (no mixins, native & wasm compatible):
+//! - Unified four-side EMI SidebarManager (`Left`, `Right`, `Top`, `Bottom`) across Survival,
+//!   Container, Workstation, and Creative screens with 7 page types (`Index`, `Craftables`,
+//!   `Favorites`, `LookupHistory`, `CraftHistory`, `Empty`, `Chess`), subpanels, 3 themes,
+//!   exclusion-area avoidance, bottom-center/sidebar search bar, inventory search highlight,
+//!   and bottom-left `Config` (`⚙`) & `Recipe Tree` (`T`) buttons.
+//! - Full in-game EMI Config Screen (`config/emi-client.toml` live reload, search, tabs, presets,
+//!   keybind capture, per-option reset) plus synced quick toggles in `Options > Mods > EMI`.
+//! - Creative catalog item ordering via `built_creative_tabs()` / `creative_search_items()`,
+//!   component-preserving `screen_hovered_stack()` and `give_stack()`.
+//! - Complete VanillaPlugin recipe categories: Crafting (+ specials), Smelting, Blasting, Smoking,
+//!   Campfire, Stonecutting, Smithing, Anvil Repairing & Enchanting, Grinding & Disenchanting,
+//!   Brewing, World Interaction, Composting, Fuel, Block/Mob/Chest Loot, Info, Modded, and Tags.
+//! - Recipe Screen with default recipe toggles (`defaults.txt`), cost-per-batch tooltips,
+//!   configurable fluid units, workstation placement, `+` station transfer, and Back/Forward history.
+//! - Interactive Recipe Tree (BoM) with pan/zoom, alternative resolution picker, Shift-click
+//!   auto-resolve, fold/raw toggles, ideal batch snapping, and Craft-from-Tree mode (`BoM.craftingMode`).
 
+mod config_ui;
 mod recipes;
 mod ui;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
-use std::time::Instant;
 
-use emi_core::bom::{BomReport, NodeResolution, compute_bom_with_resolutions};
-use emi_core::creative_panel::{
-    CreativePanelHit, CreativePanelLayout, compute_creative_panel_layout, hit_test_creative_panel,
+use emi_core::bom::{
+    BomReport, DefaultRecipes, NodeResolution, SyntheticFavorite, auto_resolve_node, compute_bom_with_defaults,
+    compute_synthetic_favorites,
 };
-use emi_core::favorites::{FavoritesHit, FavoritesLayout, compute_favorites_layout, hit_test_favorites};
+use emi_core::chess::ChessBoard;
+use emi_core::config::{CheatMode, EmiConfig, ItemOrder, KeyBind, SidebarSide, SidebarType};
+use emi_core::config_screen::{
+    ConfigField, ConfigHit, ConfigMutation, ConfigScreenState, compute_config_screen_layout, hit_test_config_screen,
+    mutate_config_field,
+};
 use emi_core::history::History;
 use emi_core::layout::{
-    HitTarget, RecipeScreenState, ResolveTarget, ScreenLayout, compute_layout_with_station, hit_test, rect_contains,
-    wrap_index,
+    HitTarget, RecipeScreenOpts, RecipeScreenState, ResolveTarget, ScreenLayout, compute_layout_full, hit_test,
+    rect_contains, wrap_index,
 };
 use emi_core::loot::{ParsedLootTable, parse_loot_table_json};
 use emi_core::model::{ItemEntry, RecipeEntry, StackKey, format_give_command, format_mod_name};
 use emi_core::recipes::RecipeIndex;
-use emi_core::search::{SearchItem, SearchQuery};
+use emi_core::search::{SearchHistory, SearchItem, SearchOptions, SearchQuery};
+use emi_core::sidebar::{
+    SidebarCounts, SidebarHit, SidebarManagerLayout, SidebarManagerState, compute_sidebar_manager_layout,
+    hit_test_sidebar_manager,
+};
 use emi_core::transfer::StationMenu;
 use mod_api::{
-    ClientHost, ClientTickPostEvent, ConfigPath, DataLoadContext, Flow, Hooks, ItemKey, KeyConflictContext,
-    KeyRegistration, LootTableLoadEvent, PanelEvent, PanelStyle, RenderFramePostEvent, ScreenCharTypedPreEvent,
-    ScreenClosingEvent, ScreenExclusionAreasEvent, ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent,
-    ScreenMouseScrolledPreEvent, ScreenRenderForegroundEvent, ScreenRenderPostEvent, Stack,
+    ClientHost, ClientTickPostEvent, Config, ConfigKind, ConfigLoadingEvent, ConfigPath, ConfigReloadingEvent,
+    DataLoadContext, Flow, Hooks, HostSide, ItemKey, ItemStack, KeyConflictContext, KeyRegistration,
+    LootTableLoadEvent, RegisterConfigsEvent, RenderFramePostEvent, ScreenCharTypedPreEvent, ScreenClosingEvent,
+    ScreenExclusionAreasEvent, ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent,
+    ScreenMouseButtonReleasedPreEvent, ScreenMouseDraggedPreEvent, ScreenMouseScrolledPreEvent,
+    ScreenRenderForegroundEvent, ScreenRenderPostEvent,
 };
 
 pub(crate) const ID: &str = "emi";
-const FAVORITES: &str = "favorites.txt";
+const CONFIG_FILE: &str = "emi-client.toml";
+const FAVORITES_FILE: &str = "favorites.txt";
+const DEFAULTS_FILE: &str = "defaults.txt";
+const HIDDEN_FILE: &str = "hidden.txt";
+const LOOKUP_HISTORY_FILE: &str = "lookup_history.txt";
 
-/// Setting keys (Options > Mods > EMI).
+/// Setting keys synced with `Options > Mods > EMI`.
 pub(crate) const CHEAT: &str = "cheat";
 pub(crate) const MOD_NAME: &str = "mod_name";
 pub(crate) const ORDER: &str = "order";
 
-/// Rebindable key mapping ids (Options > Controls > EMI).
+/// Primary rebindable key mapping ids (`Options > Controls > EMI`).
 const KEY_RECIPES: &str = "view_recipes";
 const KEY_USES: &str = "view_uses";
 const KEY_FAVORITE: &str = "favorite";
 const KEY_BACK: &str = "back";
+const KEY_TOGGLE: &str = "toggle_visibility";
 
-const DEFAULT_KEY_RECIPES: &str = "key.keyboard.r";
-const DEFAULT_KEY_USES: &str = "key.keyboard.u";
-const DEFAULT_KEY_FAVORITE: &str = "key.keyboard.a";
-const DEFAULT_KEY_BACK: &str = "key.keyboard.backspace";
-
-/// The selected language's text for `emi.<key>`, else the English fallback.
 pub(crate) fn tr(host: &dyn ClientHost, key: &str, english: &str) -> String {
     host.translate(&format!("{ID}.{key}")).unwrap_or_else(|| english.to_owned())
 }
@@ -82,85 +91,123 @@ fn is_supported_screen(id: &str) -> bool {
     id == "inventory" || id == "creative"
 }
 
-/// Match a physical key press + GLFW modifier bitmask against a player's configured EMI keybind.
-fn matches_keybind(host: &dyn ClientHost, binding_id: &str, default_key: &str, key: &str, modifiers: u32) -> bool {
-    let (bound_key, bound_mods) = match host.mod_key(ID, binding_id) {
-        Some((k, m)) => (k, m.bits & 0x7),
-        None => (default_key.to_owned(), 0),
-    };
-    bound_key == key && (modifiers & 0x7) == bound_mods
+fn rects_almost_equal(a: [f32; 4], b: [f32; 4]) -> bool {
+    (a[0] - b[0]).abs() < 0.5 && (a[1] - b[1]).abs() < 0.5 && (a[2] - b[2]).abs() < 0.5 && (a[3] - b[3]).abs() < 0.5
 }
 
-/// Deferred mutable host operations queued from read-only screen input hooks and executed on the
-/// very next frame (`render_frame_post` / `client_tick_post`).
 enum PendingAction {
     TransferRecipe { id: String, max: bool },
     TransferStation { station: StationMenu, recipe: RecipeEntry, max: bool },
     Give { entry: ItemEntry, full: bool },
-    RefreshItems,
+    SaveConfig,
     SaveFavorites,
-    ClearSearch,
+    SaveDefaults,
+    SaveHidden,
+    SaveLookupHistory,
+    ReloadIndex,
+    SyncLegacySettings,
 }
 
 #[derive(Default)]
 struct LootStore {
-    tables: BTreeMap<String, ParsedLootTable>,
+    tables: std::collections::BTreeMap<String, ParsedLootTable>,
     generation: u64,
 }
 
 struct State {
+    config: EmiConfig,
+    config_screen: Option<ConfigScreenState>,
     ids: HashMap<ItemKey, String>,
     id_to_key: HashMap<String, ItemKey>,
+    stack_cache: HashMap<StackKey, ItemStack>,
     index: RecipeIndex,
     loaded_loot_gen: u64,
-    all: Vec<(Stack, SearchItem)>,
-    shown: Vec<Stack>,
-    query: String,
+    all: Vec<(ItemEntry, SearchItem)>,
+    shown: Vec<ItemEntry>,
+    matched_keys: HashSet<StackKey>,
+    craftables: Vec<(ItemEntry, String)>,
     favorites: Vec<StackKey>,
-    fav_page: usize,
-    creative_page: usize,
+    defaults: DefaultRecipes,
+    hidden: HashSet<StackKey>,
+    lookup_history: Vec<StackKey>,
+    craft_history: Vec<StackKey>,
+    synthetic_favorites: Vec<SyntheticFavorite>,
+    crafting_mode_needs: HashSet<StackKey>,
+    sidebar_state: SidebarManagerState,
+    chess: ChessBoard,
+
+    query: String,
+    search_focused: bool,
+    search_highlight: bool,
+    search_history: SearchHistory,
+    last_search_click_tick: u64,
+
     history: History<RecipeScreenState>,
-    opened_at: Instant,
+    active_tree: Option<RecipeScreenState>,
+    bom_crafting_mode: bool,
+    bom_pan: [f32; 2],
+    bom_zoom: i32,
+    bom_dragging: bool,
+    drag_fav_from: Option<usize>,
+
+    tick_counter: u64,
+    last_craftables_tick: u64,
     last_mouse: [f32; 2],
     last_screen_size: [f32; 2],
     last_container_rect: [f32; 4],
     last_screen_id: String,
-    last_right_panel_left: Option<f32>,
-    last_fav_panel: Option<[f32; 4]>,
-    last_creative_panel: Option<[f32; 4]>,
+    last_own_exclusions: Vec<[f32; 4]>,
     last_exclusions: Vec<[f32; 4]>,
-    last_tooltip_item: Option<(ItemKey, Instant)>,
-    search_focused: bool,
-    creative_search_focused: bool,
+    last_left_panel_right: Option<f32>,
+    last_right_panel_left: Option<f32>,
     pending: Vec<PendingAction>,
 }
 
 impl Default for State {
     fn default() -> Self {
         Self {
+            config: EmiConfig::default(),
+            config_screen: None,
             ids: HashMap::new(),
             id_to_key: HashMap::new(),
+            stack_cache: HashMap::new(),
             index: RecipeIndex::default(),
             loaded_loot_gen: 0,
             all: Vec::new(),
             shown: Vec::new(),
-            query: String::new(),
+            matched_keys: HashSet::new(),
+            craftables: Vec::new(),
             favorites: Vec::new(),
-            fav_page: 0,
-            creative_page: 0,
+            defaults: DefaultRecipes::default(),
+            hidden: HashSet::new(),
+            lookup_history: Vec::new(),
+            craft_history: Vec::new(),
+            synthetic_favorites: Vec::new(),
+            crafting_mode_needs: HashSet::new(),
+            sidebar_state: SidebarManagerState::default(),
+            chess: ChessBoard::default(),
+            query: String::new(),
+            search_focused: false,
+            search_highlight: false,
+            search_history: SearchHistory::default(),
+            last_search_click_tick: 0,
             history: History::default(),
-            opened_at: Instant::now(),
+            active_tree: None,
+            bom_crafting_mode: false,
+            bom_pan: [0.0, 0.0],
+            bom_zoom: 0,
+            bom_dragging: false,
+            drag_fav_from: None,
+            tick_counter: 0,
+            last_craftables_tick: 0,
             last_mouse: [0.0, 0.0],
             last_screen_size: [640.0, 360.0],
             last_container_rect: [232.0, 97.0, 176.0, 166.0],
             last_screen_id: String::new(),
-            last_right_panel_left: None,
-            last_fav_panel: None,
-            last_creative_panel: None,
+            last_own_exclusions: Vec::new(),
             last_exclusions: Vec::new(),
-            last_tooltip_item: None,
-            search_focused: false,
-            creative_search_focused: false,
+            last_left_panel_right: None,
+            last_right_panel_left: None,
             pending: Vec::new(),
         }
     }
@@ -172,56 +219,71 @@ struct Emi {
     loot: Mutex<LootStore>,
 }
 
-/// Compute the left edge of Horizon's right-side item panel (`PanelStyle::Viewer` layout from
-/// `native_panel.rs:443-460`) on inventory screens.
-fn compute_native_right_panel_left(screen_w: f32, container_rect: [f32; 4]) -> Option<f32> {
-    let window_right = container_rect[0] + container_rect[2];
-    let left = window_right + 8.0;
-    let right = screen_w - 8.0;
-    let columns = (((right - left) / 18.0).floor().max(0.0) as usize).min(12);
-    (columns >= 2).then_some(left)
-}
-
-/// Gives the player `count` of `entry`: through the creative inventory when plain + creative,
-/// else by `/give` (preserving item components like potion effects).
-fn give_entry(host: &mut dyn ClientHost, id_to_key: &HashMap<String, ItemKey>, entry: &ItemEntry, full: bool) {
+/// Gives the player `count` of `entry`: directly via `host.give_stack` in creative mode (preserving
+/// all components without chat commands), else via `/give`.
+fn give_entry(
+    host: &mut dyn ClientHost,
+    id_to_key: &HashMap<String, ItemKey>,
+    cache: &HashMap<StackKey, ItemStack>,
+    entry: &ItemEntry,
+    full: bool,
+) {
     let Some(&key) = id_to_key.get(&entry.id) else { return };
     let count = if full { host.max_stack_size(key).unwrap_or(64).max(1) } else { 1 };
     let creative = host.local_player().and_then(|player| player.is_creative(host)).unwrap_or(false);
-    if creative && entry.components.is_empty() && host.give(key, count).is_ok() {
-        return;
+    if creative {
+        let desired = ItemEntry::with_components(&entry.id, count, &entry.components);
+        if let Some(stack) = recipes::resolve_item_stack(host, id_to_key, cache, &desired) {
+            if host.give_stack(&stack).is_ok() {
+                return;
+            }
+        }
+        if entry.components.is_empty() && host.give(key, count).is_ok() {
+            return;
+        }
     }
     let _ = host.send_chat(&format_give_command(entry, count));
 }
 
-fn rects_almost_equal(a: [f32; 4], b: [f32; 4]) -> bool {
-    (a[0] - b[0]).abs() < 0.5 && (a[1] - b[1]).abs() < 0.5 && (a[2] - b[2]).abs() < 0.5 && (a[3] - b[3]).abs() < 0.5
+fn is_modifier_key(key: &str) -> bool {
+    matches!(
+        key,
+        "key.keyboard.left.shift"
+            | "key.keyboard.right.shift"
+            | "key.keyboard.left.control"
+            | "key.keyboard.right.control"
+            | "key.keyboard.left.alt"
+            | "key.keyboard.right.alt"
+            | "key.keyboard.left.super"
+            | "key.keyboard.right.super"
+    )
 }
 
 impl State {
     fn reset_world(&mut self) {
         self.ids.clear();
         self.id_to_key.clear();
+        self.stack_cache.clear();
         self.index = RecipeIndex::default();
         self.loaded_loot_gen = 0;
         self.all.clear();
         self.shown.clear();
+        self.matched_keys.clear();
+        self.craftables.clear();
+        self.synthetic_favorites.clear();
+        self.crafting_mode_needs.clear();
         self.history.close();
-        self.fav_page = 0;
-        self.creative_page = 0;
-        self.last_fav_panel = None;
-        self.last_creative_panel = None;
-        self.last_exclusions.clear();
-        self.last_tooltip_item = None;
+        self.config_screen = None;
         self.search_focused = false;
-        self.creative_search_focused = false;
+        self.bom_dragging = false;
+        self.drag_fav_from = None;
+        self.last_own_exclusions.clear();
+        self.last_exclusions.clear();
         self.pending.clear();
     }
 
     fn load(&mut self, host: &mut dyn ClientHost, loot_tables: &[ParsedLootTable], loot_gen: u64) {
-        let mut ids = host.registry_entries("minecraft:item").unwrap_or_default();
-        let order_mode = host.setting_choice(ORDER).unwrap_or(0);
-
+        let ids = host.registry_entries("minecraft:item").unwrap_or_default();
         self.ids.clear();
         self.id_to_key.clear();
         for id in &ids {
@@ -235,87 +297,168 @@ impl State {
             }
         }
 
-        // Build complete recipe, fluid, fuel, composting, world-interaction, loot & tag index.
         self.index = recipes::build_index(host, &self.ids, &self.id_to_key, loot_tables);
         self.loaded_loot_gen = loot_gen;
-        let potions = recipes::potions(host, &self.id_to_key);
 
-        // Determine base item ordering:
-        // 0 = By id (mods together), 1 = By translated name (A-Z), 2 = Registry order (`host.item_keys`).
-        let ordered_ids: Vec<String> = if order_mode == 2 {
-            let reg_keys = host.item_keys();
-            let mut out: Vec<String> = reg_keys.into_iter().filter_map(|k| self.ids.get(&k).cloned()).collect();
-            if out.is_empty() {
-                ids.sort_by_key(|id| id.to_string());
-                out = ids.into_iter().map(|i| i.to_string()).collect();
-            }
-            out
-        } else {
-            ids.sort_by_key(|id| id.to_string());
-            ids.into_iter().map(|i| i.to_string()).collect()
-        };
+        let (items, cache) = recipes::build_item_index(
+            host,
+            &self.ids,
+            &self.id_to_key,
+            &self.index,
+            self.config.index_source,
+            self.config.item_order,
+        );
+        self.all = items;
+        self.stack_cache = cache;
+        self.refilter();
+    }
 
-        let mut items: Vec<(Stack, SearchItem, String)> = Vec::new();
-        for text in ordered_ids {
-            if text == "minecraft:air" {
-                continue;
-            }
-            let Some(&key) = self.id_to_key.get(&text) else { continue };
-            let tags = self.index.item_tags.get(&text).map(Vec::as_slice).unwrap_or(&[]);
-            let name = name_of(host, &text);
-            items.push((
-                Stack { item: key, count: 1, components: String::new() },
-                SearchItem::new(StackKey::plain(&text), &name, tags),
-                name.clone(),
-            ));
-            for variant in potions.iter().filter(|stack| stack.item == key) {
-                let vname = recipes::display_name(host, &self.id_to_key, &text, &variant.components);
-                items.push((
-                    variant.clone(),
-                    SearchItem::new(StackKey::new(&text, &variant.components), &vname, tags),
-                    vname,
-                ));
-            }
+    fn search_options(&self) -> SearchOptions {
+        SearchOptions {
+            search_tooltip_by_default: self.config.search_tooltip_by_default,
+            search_mod_name_by_default: self.config.search_mod_name_by_default,
+            search_tags_by_default: self.config.search_tags_by_default,
         }
-
-        if order_mode == 1 {
-            items.sort_by(|a, b| a.2.to_lowercase().cmp(&b.2.to_lowercase()));
-        }
-        self.all = items.into_iter().map(|(stack, search, _)| (stack, search)).collect();
     }
 
     fn refilter(&mut self) {
         let parsed = SearchQuery::parse(&self.query);
-        let mut fav_matches = Vec::new();
-        let mut other_matches = Vec::new();
-        for (stack, item) in &self.all {
+        let opts = self.search_options();
+        let mut shown = Vec::new();
+        let mut matched = HashSet::new();
+        for (entry, item) in &self.all {
+            if !self.config.edit_mode && self.hidden.contains(&item.key) {
+                continue;
+            }
             let is_fav = self.favorites.contains(&item.key);
-            if parsed.matches(item, is_fav) {
-                if is_fav {
-                    fav_matches.push(stack.clone());
-                } else {
-                    other_matches.push(stack.clone());
+            if parsed.matches_with_options(item, is_fav, opts) {
+                matched.insert(item.key.clone());
+                shown.push(entry.clone());
+            }
+        }
+        self.shown = shown;
+        self.matched_keys = matched;
+
+        // Auto-switch search sidebar focus when typing vs clearing query (`searchSidebarFocus`).
+        let side = self.config.search_sidebar;
+        if side != SidebarSide::None {
+            let target = if self.query.trim().is_empty() {
+                self.config.empty_search_sidebar_focus
+            } else {
+                self.config.search_sidebar_focus
+            };
+            let sb_cfg = self.config.sidebar(side).clone();
+            self.sidebar_state.side_mut(side).focus_type(&sb_cfg, target);
+        }
+    }
+
+    fn refresh_live_inventory_views(&mut self, host: &dyn ClientHost) {
+        let inv = recipes::inventory_snapshot(host, &self.ids);
+        let station = Self::open_station(host);
+        self.craftables = self.index.craftable_recipes(&inv, station);
+        self.synthetic_favorites.clear();
+        self.crafting_mode_needs.clear();
+
+        if self.bom_crafting_mode {
+            if let Some(RecipeScreenState::Bom { recipe, batches, resolutions }) = &self.active_tree {
+                if let Some(report) =
+                    compute_bom_with_defaults(&self.index, recipe, *batches, &inv, resolutions, &self.defaults)
+                {
+                    let syn = compute_synthetic_favorites(&self.index, &report, &inv);
+                    for s in &syn {
+                        self.crafting_mode_needs.insert(s.item.identity());
+                    }
+                    self.synthetic_favorites = syn;
                 }
             }
         }
-        fav_matches.extend(other_matches);
-        self.shown = fav_matches;
     }
 
-    fn load_favorites(&mut self, host: &dyn ClientHost) {
-        let Ok(path) = ConfigPath::new(FAVORITES) else { return };
-        let Ok(bytes) = host.data_files().read(&path) else { return };
-        self.favorites = String::from_utf8_lossy(&bytes)
-            .lines()
-            .filter_map(StackKey::from_line)
-            .filter(|k| self.id_to_key.contains_key(&k.id))
-            .collect();
+    fn load_persistent_data(&mut self, host: &dyn ClientHost) {
+        if let Ok(path) = ConfigPath::new(FAVORITES_FILE) {
+            if let Ok(bytes) = host.data_files().read(&path) {
+                self.favorites = String::from_utf8_lossy(&bytes)
+                    .lines()
+                    .filter_map(StackKey::from_line)
+                    .filter(|k| self.id_to_key.contains_key(&k.id))
+                    .collect();
+            }
+        }
+        if let Ok(path) = ConfigPath::new(DEFAULTS_FILE) {
+            if let Ok(bytes) = host.data_files().read(&path) {
+                self.defaults = DefaultRecipes::from_lines(&String::from_utf8_lossy(&bytes));
+            }
+        }
+        if let Ok(path) = ConfigPath::new(HIDDEN_FILE) {
+            if let Ok(bytes) = host.data_files().read(&path) {
+                self.hidden = String::from_utf8_lossy(&bytes).lines().filter_map(StackKey::from_line).collect();
+            }
+        }
+        if let Ok(path) = ConfigPath::new(LOOKUP_HISTORY_FILE) {
+            if let Ok(bytes) = host.data_files().read(&path) {
+                self.lookup_history = String::from_utf8_lossy(&bytes)
+                    .lines()
+                    .filter_map(StackKey::from_line)
+                    .filter(|k| self.id_to_key.contains_key(&k.id))
+                    .take(1024)
+                    .collect();
+            }
+        }
+        if let Ok(path) = ConfigPath::new(CONFIG_FILE) {
+            if let Ok(bytes) = host.config_files().read(&path) {
+                let text = String::from_utf8_lossy(&bytes);
+                if !text.trim().is_empty() {
+                    self.config = EmiConfig::from_text(&text);
+                }
+            }
+        }
+    }
+
+    fn save_config(&self, host: &dyn ClientHost) {
+        if let Ok(path) = ConfigPath::new(CONFIG_FILE) {
+            let _ = host.config_files().write(&path, self.config.to_text().as_bytes());
+        }
     }
 
     fn save_favorites(&self, host: &dyn ClientHost) {
-        let Ok(path) = ConfigPath::new(FAVORITES) else { return };
-        let lines: Vec<String> = self.favorites.iter().map(StackKey::to_line).collect();
-        let _ = host.data_files().write(&path, lines.join("\n").as_bytes());
+        if let Ok(path) = ConfigPath::new(FAVORITES_FILE) {
+            let lines: Vec<String> = self.favorites.iter().map(StackKey::to_line).collect();
+            let _ = host.data_files().write(&path, lines.join("\n").as_bytes());
+        }
+    }
+
+    fn save_defaults(&self, host: &dyn ClientHost) {
+        if let Ok(path) = ConfigPath::new(DEFAULTS_FILE) {
+            let _ = host.data_files().write(&path, self.defaults.to_lines().as_bytes());
+        }
+    }
+
+    fn save_hidden(&self, host: &dyn ClientHost) {
+        if let Ok(path) = ConfigPath::new(HIDDEN_FILE) {
+            let mut lines: Vec<String> = self.hidden.iter().map(StackKey::to_line).collect();
+            lines.sort();
+            let _ = host.data_files().write(&path, lines.join("\n").as_bytes());
+        }
+    }
+
+    fn save_lookup_history(&self, host: &dyn ClientHost) {
+        if let Ok(path) = ConfigPath::new(LOOKUP_HISTORY_FILE) {
+            let lines: Vec<String> = self.lookup_history.iter().map(StackKey::to_line).collect();
+            let _ = host.data_files().write(&path, lines.join("\n").as_bytes());
+        }
+    }
+
+    fn record_lookup(&mut self, key: StackKey) {
+        self.lookup_history.retain(|k| *k != key);
+        self.lookup_history.insert(0, key);
+        self.lookup_history.truncate(1024);
+        self.pending.push(PendingAction::SaveLookupHistory);
+    }
+
+    fn record_craft(&mut self, key: StackKey) {
+        self.craft_history.retain(|k| *k != key);
+        self.craft_history.insert(0, key);
+        self.craft_history.truncate(256);
     }
 
     fn toggle_favorite(&mut self, key: StackKey) {
@@ -325,34 +468,36 @@ impl State {
             }
             None => self.favorites.push(key),
         }
+        self.pending.push(PendingAction::SaveFavorites);
     }
 
-    fn show_items(&mut self, host: &mut dyn ClientHost, in_search_event: bool) {
+    fn toggle_hidden(&mut self, key: StackKey, by_id: bool) {
+        if by_id {
+            let plain = StackKey::plain(&key.id);
+            let any_hidden = self.hidden.iter().any(|k| k.id == key.id);
+            if any_hidden {
+                self.hidden.retain(|k| k.id != key.id);
+            } else {
+                for (entry, _) in &self.all {
+                    if entry.id == key.id {
+                        self.hidden.insert(entry.identity());
+                    }
+                }
+                self.hidden.insert(plain);
+            }
+        } else if !self.hidden.remove(&key) {
+            self.hidden.insert(key);
+        }
         self.refilter();
-        let items = if self.shown.is_empty() && !in_search_event {
-            self.all
-                .iter()
-                .find(|(_, item)| item.key.id == "minecraft:barrier")
-                .map(|(s, _)| vec![s.clone()])
-                .unwrap_or_default()
-        } else {
-            self.shown.clone()
-        };
-        host.panel_items(ID, items);
-    }
-
-    fn stack_to_entry(&self, stack: &Stack) -> Option<ItemEntry> {
-        let id = self.ids.get(&stack.item)?;
-        Some(ItemEntry::with_components(id, stack.count.max(1), &stack.components))
+        self.pending.push(PendingAction::SaveHidden);
     }
 
     fn open_recipes(&mut self, entry: &ItemEntry, uses: bool) {
         let tabs = if uses { self.index.uses_for(entry) } else { self.index.recipes_for(entry) };
         if let Some(screen) = RecipeScreenState::recipes(tabs) {
+            self.record_lookup(entry.identity());
             self.history.open(screen);
-            self.opened_at = Instant::now();
             self.search_focused = false;
-            self.creative_search_focused = false;
         }
     }
 
@@ -360,9 +505,7 @@ impl State {
         let tabs = if uses { self.index.uses_for_fluid(fluid_id) } else { self.index.recipes_for_fluid(fluid_id) };
         if let Some(screen) = RecipeScreenState::recipes(tabs) {
             self.history.open(screen);
-            self.opened_at = Instant::now();
             self.search_focused = false;
-            self.creative_search_focused = false;
         }
     }
 
@@ -370,9 +513,7 @@ impl State {
         let tabs = self.index.recipes_for_candidates(candidates);
         if let Some(screen) = RecipeScreenState::resolve(tabs, target) {
             self.history.open(screen);
-            self.opened_at = Instant::now();
             self.search_focused = false;
-            self.creative_search_focused = false;
         }
     }
 
@@ -380,9 +521,7 @@ impl State {
         let tabs = self.index.recipes_for_workstation(workstation_id);
         if let Some(screen) = RecipeScreenState::recipes(tabs) {
             self.history.open(screen);
-            self.opened_at = Instant::now();
             self.search_focused = false;
-            self.creative_search_focused = false;
         }
     }
 
@@ -390,9 +529,31 @@ impl State {
         let tabs = self.index.all_recipes();
         if let Some(screen) = RecipeScreenState::recipes(tabs) {
             self.history.open(screen);
-            self.opened_at = Instant::now();
             self.search_focused = false;
-            self.creative_search_focused = false;
+        }
+    }
+
+    fn open_bom(&mut self, recipe: RecipeEntry) {
+        let bom_state = RecipeScreenState::bom(recipe);
+        self.active_tree = Some(bom_state.clone());
+        self.bom_pan = [0.0, 0.0];
+        self.bom_zoom = 0;
+        self.history.open(bom_state);
+        self.search_focused = false;
+    }
+
+    fn open_active_tree(&mut self) {
+        if let Some(tree) = self.active_tree.clone() {
+            self.history.open(tree);
+            self.search_focused = false;
+        } else if let Some(first) = self.index.tree_recipes_all().first().copied().cloned() {
+            self.open_bom(first);
+        }
+    }
+
+    fn sync_active_tree_from_history(&mut self) {
+        if let Some(cur @ RecipeScreenState::Bom { .. }) = self.history.current() {
+            self.active_tree = Some(cur.clone());
         }
     }
 
@@ -404,89 +565,155 @@ impl State {
         StationMenu::from_menu_id(screen.menu.as_deref())
     }
 
+    fn sidebar_counts(&self) -> SidebarCounts {
+        SidebarCounts {
+            index: self.shown.len(),
+            craftables: self.craftables.len(),
+            favorites: self.favorites.len() + self.synthetic_favorites.len(),
+            lookup_history: self.lookup_history.len(),
+            craft_history: self.craft_history.len(),
+        }
+    }
+
+    fn sidebar_data(&self) -> ui::SidebarData<'_> {
+        ui::SidebarData {
+            index: &self.shown,
+            craftables: &self.craftables,
+            favorites: &self.favorites,
+            synthetic: &self.synthetic_favorites,
+            lookup_history: &self.lookup_history,
+            craft_history: &self.craft_history,
+            hidden: &self.hidden,
+            defaults: &self.defaults,
+            chess: &self.chess,
+            query: &self.query,
+            search_focused: self.search_focused,
+            search_highlight: self.search_highlight,
+            drag_fav_from: self.drag_fav_from,
+        }
+    }
+
+    fn filtered_exclusions(&self) -> Vec<[f32; 4]> {
+        self.last_exclusions
+            .iter()
+            .copied()
+            .filter(|r| !self.last_own_exclusions.iter().any(|own| rects_almost_equal(*r, *own)))
+            .collect()
+    }
+
+    fn current_sidebar_layout(&self) -> SidebarManagerLayout {
+        let ext = self.filtered_exclusions();
+        compute_sidebar_manager_layout(
+            &self.config,
+            &self.sidebar_state,
+            self.sidebar_counts(),
+            self.active_tree.is_some(),
+            self.last_screen_size[0],
+            self.last_screen_size[1],
+            self.last_container_rect,
+            &ext,
+        )
+    }
+
     fn current_bom(&self, host: &dyn ClientHost) -> Option<BomReport> {
         let RecipeScreenState::Bom { recipe, batches, resolutions } = self.history.current()? else {
             return None;
         };
         let inv = recipes::inventory_snapshot(host, &self.ids);
-        compute_bom_with_resolutions(&self.index, recipe, *batches, &inv, resolutions)
+        compute_bom_with_defaults(&self.index, recipe, *batches, &inv, resolutions, &self.defaults)
     }
 
     fn current_layout(&self, host: &dyn ClientHost) -> Option<ScreenLayout> {
         let state = self.history.current()?;
         let bom = self.current_bom(host);
         let station = Self::open_station(host);
-        Some(compute_layout_with_station(
+        let opts = RecipeScreenOpts::from_config(&self.config, self.bom_crafting_mode, self.bom_pan, self.bom_zoom)
+            .with_left_panel_right(self.last_left_panel_right);
+        Some(compute_layout_full(
             state,
             self.last_screen_size[0],
             self.last_screen_size[1],
             self.last_right_panel_left,
             bom.as_ref(),
             station,
+            &self.defaults,
+            opts,
         ))
     }
 
-    fn current_favorites_layout(&self) -> Option<FavoritesLayout> {
-        let filtered: Vec<[f32; 4]> = self
-            .last_exclusions
-            .iter()
-            .copied()
-            .filter(|r| {
-                !self.last_fav_panel.is_some_and(|own| rects_almost_equal(*r, own))
-                    && !self.last_creative_panel.is_some_and(|own| rects_almost_equal(*r, own))
-            })
-            .collect();
-        compute_favorites_layout(
-            self.favorites.len(),
-            self.fav_page,
-            self.last_screen_size[0],
-            self.last_screen_size[1],
-            self.last_container_rect,
-            &filtered,
-        )
-    }
-
-    fn current_creative_panel_layout(&self) -> Option<CreativePanelLayout> {
-        if self.last_screen_id != "creative" {
-            return None;
-        }
-        compute_creative_panel_layout(
-            self.shown.len(),
-            self.creative_page,
-            self.last_screen_size[0],
-            self.last_screen_size[1],
-            self.last_container_rect,
-        )
-    }
-
     fn cycle_tick(&self) -> usize {
-        self.opened_at.elapsed().as_secs() as usize
+        (self.tick_counter / 20) as usize
     }
 
-    fn drain_pending(&mut self, host: &mut dyn ClientHost) {
+    fn matches_bind_or_control(
+        &self,
+        host: &dyn ClientHost,
+        control_id: Option<&str>,
+        bind: &KeyBind,
+        event_key: &str,
+        modifiers: u32,
+    ) -> bool {
+        if bind.matches(event_key, modifiers) {
+            return true;
+        }
+        if let Some(cid) = control_id {
+            if let Some((k, m)) = host.mod_key(ID, cid) {
+                let b_mods = m.bits & 0x7;
+                if k == event_key && (modifiers & 0x7) == b_mods {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn trigger_fill_recipe(&mut self, host: &dyn ClientHost, recipe: &RecipeEntry, max: bool) {
+        if let Some(out) = recipe.primary_output() {
+            self.record_craft(out.identity());
+        }
+        let open_station = Self::open_station(host);
+        if let Some(station) = open_station {
+            if !station.is_crafting_grid() && station.supports_category(&recipe.category) {
+                self.pending.push(PendingAction::TransferStation { station, recipe: recipe.clone(), max });
+                self.history.close();
+                return;
+            }
+        }
+        if !recipe.id.is_empty() {
+            self.pending.push(PendingAction::TransferRecipe { id: recipe.id.clone(), max });
+            self.history.close();
+        }
+    }
+
+    fn drain_pending(&mut self, host: &mut dyn ClientHost, loot_tables: &[ParsedLootTable], loot_gen: u64) {
         let actions = std::mem::take(&mut self.pending);
         for action in actions {
             match action {
                 PendingAction::TransferRecipe { id, max } => {
                     host.transfer_recipe_id(&id, max);
+                    self.refresh_live_inventory_views(host);
                 }
                 PendingAction::TransferStation { station, recipe, max } => {
                     recipes::execute_station_transfer(host, &self.ids, &self.index, station, &recipe, max);
+                    self.refresh_live_inventory_views(host);
                 }
                 PendingAction::Give { entry, full } => {
-                    give_entry(host, &self.id_to_key, &entry, full);
+                    give_entry(host, &self.id_to_key, &self.stack_cache, &entry, full);
                 }
-                PendingAction::RefreshItems => {
-                    self.show_items(host, false);
+                PendingAction::SaveConfig => self.save_config(host),
+                PendingAction::SaveFavorites => self.save_favorites(host),
+                PendingAction::SaveDefaults => self.save_defaults(host),
+                PendingAction::SaveHidden => self.save_hidden(host),
+                PendingAction::SaveLookupHistory => self.save_lookup_history(host),
+                PendingAction::ReloadIndex => {
+                    self.load(host, loot_tables, loot_gen);
+                    self.refresh_live_inventory_views(host);
                 }
-                PendingAction::SaveFavorites => {
-                    self.save_favorites(host);
-                }
-                PendingAction::ClearSearch => {
-                    host.panel_search(ID, "");
-                    self.query.clear();
-                    self.creative_page = 0;
-                    self.show_items(host, false);
+                PendingAction::SyncLegacySettings => {
+                    let cheat_val = if self.config.cheat_mode == CheatMode::True { "true" } else { "false" };
+                    host.set_setting(ID, CHEAT, cheat_val);
+                    host.set_setting(ID, MOD_NAME, if self.config.append_item_mod_id { "true" } else { "false" });
+                    host.set_setting(ID, ORDER, &self.config.item_order.to_choice().to_string());
                 }
             }
         }
@@ -512,7 +739,12 @@ impl Hooks for Emi {
             mod_api::SettingSpec::choice(
                 ORDER,
                 "emi.settings.order",
-                ["emi.settings.order.id", "emi.settings.order.name", "emi.settings.order.registry"],
+                [
+                    "emi.settings.order.creative",
+                    "emi.settings.order.id",
+                    "emi.settings.order.name",
+                    "emi.settings.order.registry",
+                ],
                 0,
             ),
         ];
@@ -520,22 +752,25 @@ impl Hooks for Emi {
             let _ = registrar.register_setting(setting);
         }
 
-        // Rebindable GUI key mappings listed under Options > Controls > EMI.
         let keys = [
-            KeyRegistration::new(KEY_RECIPES, DEFAULT_KEY_RECIPES)
+            KeyRegistration::new(KEY_RECIPES, "key.keyboard.r")
                 .label("emi.key.view_recipes")
                 .category("emi.key.category")
                 .context(KeyConflictContext::Gui),
-            KeyRegistration::new(KEY_USES, DEFAULT_KEY_USES)
+            KeyRegistration::new(KEY_USES, "key.keyboard.u")
                 .label("emi.key.view_uses")
                 .category("emi.key.category")
                 .context(KeyConflictContext::Gui),
-            KeyRegistration::new(KEY_FAVORITE, DEFAULT_KEY_FAVORITE)
+            KeyRegistration::new(KEY_FAVORITE, "key.keyboard.a")
                 .label("emi.key.favorite")
                 .category("emi.key.category")
                 .context(KeyConflictContext::Gui),
-            KeyRegistration::new(KEY_BACK, DEFAULT_KEY_BACK)
+            KeyRegistration::new(KEY_BACK, "key.keyboard.backspace")
                 .label("emi.key.back")
+                .category("emi.key.category")
+                .context(KeyConflictContext::Gui),
+            KeyRegistration::new(KEY_TOGGLE, "key.keyboard.o")
+                .label("emi.key.toggle_visibility")
                 .category("emi.key.category")
                 .context(KeyConflictContext::Gui),
         ];
@@ -544,21 +779,68 @@ impl Hooks for Emi {
         }
     }
 
+    fn register_configs(&self, _: HostSide<'_>, event: &mut RegisterConfigsEvent<'_>) {
+        event.configs.push(Config::new(ID, ConfigKind::Client, &EmiConfig::default().to_text()));
+    }
+
+    fn config_loading(&self, _: HostSide<'_>, event: &mut ConfigLoadingEvent<'_>) {
+        if event.config.mod_id != ID {
+            return;
+        }
+        if let Ok(mut state) = self.state.lock() {
+            state.config = EmiConfig::from_text(&event.config.text);
+        }
+    }
+
+    fn config_reloading(&self, _: HostSide<'_>, event: &mut ConfigReloadingEvent<'_>) {
+        if event.config.mod_id != ID {
+            return;
+        }
+        if let Ok(mut state) = self.state.lock() {
+            let old_src = state.config.index_source;
+            let old_ord = state.config.item_order;
+            state.config = EmiConfig::from_text(&event.config.text);
+            if old_src != state.config.index_source || old_ord != state.config.item_order {
+                state.pending.push(PendingAction::ReloadIndex);
+            } else {
+                state.refilter();
+            }
+        }
+    }
+
     fn setting_changed(&self, host: &mut dyn ClientHost, event: &mut mod_api::SettingChangedEvent<'_>) {
-        if event.mod_id != ID || event.key != ORDER {
+        if event.mod_id != ID {
             return;
         }
         let (loot_tables, loot_gen) = self.snapshot_loot();
         let mut state = self.state.lock().unwrap();
-        if state.all.is_empty() {
-            return;
+        match event.key {
+            CHEAT => {
+                if let Some(on) = host.setting_bool(CHEAT) {
+                    state.config.cheat_mode = if on { CheatMode::True } else { CheatMode::Creative };
+                    state.save_config(host);
+                }
+            }
+            MOD_NAME => {
+                if let Some(on) = host.setting_bool(MOD_NAME) {
+                    state.config.append_mod_id = on;
+                    state.config.append_item_mod_id = on;
+                    state.save_config(host);
+                }
+            }
+            ORDER => {
+                if let Some(choice) = host.setting_choice(ORDER) {
+                    state.config.item_order = ItemOrder::from_choice(choice as usize);
+                    state.save_config(host);
+                    if !state.all.is_empty() {
+                        state.load(host, &loot_tables, loot_gen);
+                    }
+                }
+            }
+            _ => {}
         }
-        state.load(host, &loot_tables, loot_gen);
-        state.show_items(host, false);
     }
 
-    /// Capture server-side loot tables (blocks, mobs, chests) during integrated-server data loads
-    /// and `/reload` so EMI can display Block Drops, Mob Drops, and Chest Loot tabs.
     fn loot_table_load(&self, _ctx: &dyn DataLoadContext, event: &mut LootTableLoadEvent<'_>) {
         let json_str = event.table.to_string();
         if let Some(parsed) = parse_loot_table_json(event.id, &json_str) {
@@ -572,75 +854,85 @@ impl Hooks for Emi {
     fn client_tick_post(&self, host: &mut dyn ClientHost, _: &mut ClientTickPostEvent) {
         let (loot_tables, loot_gen) = self.snapshot_loot();
         let mut state = self.state.lock().unwrap();
+        state.tick_counter = state.tick_counter.wrapping_add(1);
+
         if host.local_player().is_none() {
             if !state.all.is_empty() {
                 state.reset_world();
             }
             return;
         }
-        state.drain_pending(host);
+
+        state.drain_pending(host, &loot_tables, loot_gen);
+
         let needs_reload = state.all.is_empty() || (loot_gen != 0 && state.loaded_loot_gen != loot_gen);
-        if !needs_reload {
+        if needs_reload {
+            let first_load = state.all.is_empty();
+            if first_load {
+                state.load_persistent_data(host);
+            }
+            state.load(host, &loot_tables, loot_gen);
+            if first_load {
+                // Re-filter with loaded favorites/hidden now that `id_to_key` is populated.
+                state.load_persistent_data(host);
+                state.refilter();
+            }
+            if !state.all.is_empty() {
+                // Ensure Horizon's built-in panel is cleared so EMI's unified SidebarManager owns the layout.
+                host.panel_items(ID, Vec::new());
+                state.refresh_live_inventory_views(host);
+            }
             return;
         }
-        let first_load = state.all.is_empty();
-        state.load(host, &loot_tables, loot_gen);
-        if first_load {
-            state.load_favorites(host);
+
+        // Refresh craftables & Craft-from-Tree progress every 4 ticks (200ms) while on an inventory screen.
+        let screen_open = host.current_screen().is_some_and(|s| is_supported_screen(&s.id));
+        if screen_open && state.tick_counter.saturating_sub(state.last_craftables_tick) >= 4 {
+            state.last_craftables_tick = state.tick_counter;
+            state.refresh_live_inventory_views(host);
         }
-        if state.all.is_empty() {
-            return;
-        }
-        host.panel_style(ID, PanelStyle::Viewer);
-        host.panel_recipes(ID, "", Vec::new(), 0, Vec::new());
-        state.show_items(host, false);
     }
 
     fn render_frame_post(&self, host: &mut dyn ClientHost, _: &mut RenderFramePostEvent) {
+        let (loot_tables, loot_gen) = self.snapshot_loot();
         if let Ok(mut state) = self.state.try_lock() {
             if !state.pending.is_empty() {
-                state.drain_pending(host);
+                state.drain_pending(host, &loot_tables, loot_gen);
             }
         }
     }
 
-    /// Ask the server to send every recipe type so modded machines' recipes are visible too.
     fn datapack_sync(&self, host: &mut dyn mod_api::ServerHost, event: &mut mod_api::DatapackSyncEvent<'_>) {
         *event.recipe_types = host.recipe_types().to_vec();
     }
 
-    /// Report our left-hand favourites sidebar (and creative right panel) as exclusion areas.
     fn screen_exclusion_areas(&self, _host: &dyn ClientHost, event: &mut ScreenExclusionAreasEvent<'_>) {
         if !is_supported_screen(event.screen.id) {
             return;
         }
         let Ok(state) = self.state.try_lock() else { return };
-        if let Some(panel) = state.last_fav_panel {
-            event.areas.push(panel);
+        if !state.config.enabled {
+            return;
         }
-        if event.screen.id == "creative" {
-            if let Some(panel) = state.last_creative_panel {
-                event.areas.push(panel);
-            }
-        }
+        event.areas.extend(state.last_own_exclusions.iter().copied());
     }
 
-    /// Suppress underlying container slot tooltips when EMI overlays cover the cursor; otherwise
-    /// append the blue italic mod name and record the hovered item for Creative tab lookups.
-    fn item_tooltip(&self, host: &dyn ClientHost, event: &mut mod_api::ItemTooltipEvent<'_>) {
-        let Ok(mut state) = self.state.try_lock() else { return };
-        if state.last_fav_panel.is_some_and(|r| rect_contains(r, state.last_mouse[0], state.last_mouse[1]))
-            || state.last_creative_panel.is_some_and(|r| rect_contains(r, state.last_mouse[0], state.last_mouse[1]))
-        {
+    fn item_tooltip(&self, _host: &dyn ClientHost, event: &mut mod_api::ItemTooltipEvent<'_>) {
+        let Ok(state) = self.state.try_lock() else { return };
+        let [mx, my] = state.last_mouse;
+        if state.config_screen.is_some() {
             event.lines.clear();
             return;
         }
-        if state.history.is_open() && state.last_right_panel_left.is_none_or(|rp| state.last_mouse[0] < rp) {
+        if state.config.enabled && state.last_own_exclusions.iter().any(|r| rect_contains(*r, mx, my)) {
             event.lines.clear();
             return;
         }
-        state.last_tooltip_item = Some((event.stack.item(), Instant::now()));
-        if host.setting_bool(MOD_NAME) == Some(false) {
+        if state.history.is_open() && state.last_right_panel_left.is_none_or(|rp| mx < rp) {
+            event.lines.clear();
+            return;
+        }
+        if !state.config.append_item_mod_id {
             return;
         }
         let Some(id) = state.ids.get(&event.stack.item()) else { return };
@@ -651,45 +943,6 @@ impl Hooks for Emi {
         event.lines.push((mod_api::Text::literal(format_mod_name(namespace)).with_style(style), u32::MAX));
     }
 
-    fn panel_event(&self, host: &mut dyn ClientHost, event: &mut mod_api::PanelEventEvent) {
-        if event.mod_id != ID {
-            return;
-        }
-        let mut state = self.state.lock().unwrap();
-        match event.event.clone() {
-            PanelEvent::Search(text) => {
-                state.query = text;
-                state.creative_page = 0;
-                state.show_items(host, true);
-            }
-            PanelEvent::Clicked { index, right } => {
-                let Some(stack) = state.shown.get(index as usize).cloned() else { return };
-                let Some(entry) = state.stack_to_entry(&stack) else { return };
-                if host.setting_bool(CHEAT) == Some(true) {
-                    give_entry(host, &state.id_to_key, &entry, !right);
-                } else {
-                    state.open_recipes(&entry, right);
-                }
-            }
-            PanelEvent::Key { key, stack } => {
-                let Some(entry) = state.stack_to_entry(&stack) else { return };
-                let mods = host.modifiers().bits;
-                if matches_keybind(host, KEY_FAVORITE, DEFAULT_KEY_FAVORITE, &key, mods) {
-                    state.toggle_favorite(entry.identity());
-                    state.save_favorites(host);
-                    state.show_items(host, false);
-                } else if matches_keybind(host, KEY_RECIPES, DEFAULT_KEY_RECIPES, &key, mods) {
-                    state.open_recipes(&entry, false);
-                } else if matches_keybind(host, KEY_USES, DEFAULT_KEY_USES, &key, mods) {
-                    state.open_recipes(&entry, true);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    /// Draw the centered EMI Recipe Screen, left Favourites Sidebar, and (on Creative screens)
-    /// right searchable item panel during `Foreground`.
     fn screen_render_foreground(&self, host: &dyn ClientHost, event: &mut ScreenRenderForegroundEvent<'_>) {
         if !is_supported_screen(event.screen.id) {
             return;
@@ -702,45 +955,62 @@ impl Hooks for Emi {
         state.last_screen_id = event.screen.id.to_owned();
         state.last_exclusions = host.screen_exclusion();
 
-        let creative_layout = state.current_creative_panel_layout();
-        state.last_creative_panel = creative_layout.as_ref().map(|c| c.panel);
-        if let Some(cl) = &creative_layout {
-            state.creative_page = cl.page;
-            state.last_right_panel_left = Some(cl.panel[0]);
-        } else if event.screen.id == "creative" {
-            state.last_right_panel_left = None;
-        } else {
-            state.last_right_panel_left = compute_native_right_panel_left(screen_size[0], event.screen.rect);
+        if let Some(cs) = state.config_screen.clone() {
+            let layout = compute_config_screen_layout(&state.config, &cs, screen_size[0], screen_size[1]);
+            config_ui::draw_config_screen(host, event.draw, &state.config, &cs, &layout, event.screen.mouse);
+            return;
         }
 
-        let fav_layout = state.current_favorites_layout();
-        state.last_fav_panel = fav_layout.as_ref().map(|f| f.panel);
-        if let Some(fl) = &fav_layout {
-            state.fav_page = fl.page;
+        // Inventory search highlight & Craft-from-Tree container overlays
+        if state.config.enabled && !state.history.is_open() {
+            ui::draw_inventory_overlays(
+                host,
+                event.draw,
+                &state.ids,
+                state.search_highlight && !state.query.trim().is_empty(),
+                &state.matched_keys,
+                &state.crafting_mode_needs,
+                event.screen.id,
+            );
         }
 
-        // Draw centered Recipe Screen / BoM first (including dim backdrop left of the right panel),
-        // then draw both EMI sidebars bright and interactive on top.
+        let sb_layout = state.current_sidebar_layout();
+        state.last_own_exclusions = sb_layout.exclusion_areas();
+        state.last_left_panel_right = sb_layout.panel(SidebarSide::Left).map(|p| p.panel[0] + p.panel[2]);
+        state.last_right_panel_left = sb_layout.right_panel_left;
+
+        // Draw centered Recipe Screen / BoM first (so EMI sidebars stay bright and interactive on top).
         if state.history.is_open() {
             if let Some(screen_state) = state.history.current().cloned() {
                 let bom_report = state.current_bom(host);
                 let open_station = State::open_station(host);
-                let layout = compute_layout_with_station(
+                let opts = RecipeScreenOpts::from_config(
+                    &state.config,
+                    state.bom_crafting_mode,
+                    state.bom_pan,
+                    state.bom_zoom,
+                )
+                .with_left_panel_right(state.last_left_panel_right);
+                let layout = compute_layout_full(
                     &screen_state,
                     screen_size[0],
                     screen_size[1],
                     state.last_right_panel_left,
                     bom_report.as_ref(),
                     open_station,
+                    &state.defaults,
+                    opts,
                 );
                 let inventory = recipes::inventory_snapshot(host, &state.ids);
                 let cycle = state.cycle_tick();
                 ui::draw_recipe_screen(
                     host,
                     event.draw,
+                    &state.config,
                     &screen_state,
                     &layout,
                     &state.id_to_key,
+                    &state.stack_cache,
                     &inventory,
                     state.last_right_panel_left,
                     event.screen.mouse,
@@ -749,47 +1019,48 @@ impl Hooks for Emi {
             }
         }
 
-        if let Some(fl) = &fav_layout {
-            ui::draw_favorites_sidebar(host, event.draw, fl, &state.favorites, &state.id_to_key, event.screen.mouse);
-        }
-
-        if let Some(cl) = &creative_layout {
-            ui::draw_creative_panel(
+        if state.config.enabled {
+            let ext = state.filtered_exclusions();
+            let data = state.sidebar_data();
+            ui::draw_sidebar_manager(
                 host,
                 event.draw,
-                cl,
-                &state.shown,
-                &state.ids,
+                &state.config,
+                &sb_layout,
+                &data,
                 &state.id_to_key,
-                &state.query,
-                state.creative_search_focused,
+                &state.stack_cache,
+                &ext,
                 event.screen.mouse,
             );
         }
     }
 
-    /// Draw hover tooltips for the left Favourites Sidebar, Creative right panel, and Recipe Screen.
     fn screen_render_post(&self, host: &dyn ClientHost, event: &mut ScreenRenderPostEvent<'_>) {
         if !is_supported_screen(event.screen.id) {
             return;
         }
         let Ok(state) = self.state.try_lock() else { return };
 
-        if let Some(fl) = state.current_favorites_layout() {
-            if ui::draw_favorites_tooltip(host, event.draw, &fl, &state.favorites, &state.id_to_key, event.screen.mouse)
-            {
-                return;
-            }
+        if let Some(cs) = &state.config_screen {
+            let layout =
+                compute_config_screen_layout(&state.config, cs, state.last_screen_size[0], state.last_screen_size[1]);
+            config_ui::draw_config_tooltip(host, event.draw, &layout, event.screen.mouse);
+            return;
         }
 
-        if let Some(cl) = state.current_creative_panel_layout() {
-            if ui::draw_creative_panel_tooltip(
+        if state.config.enabled {
+            let sb_layout = state.current_sidebar_layout();
+            let data = state.sidebar_data();
+            let is_creative = host.local_player().and_then(|p| p.is_creative(host)).unwrap_or(false);
+            if ui::draw_sidebar_tooltip(
                 host,
                 event.draw,
-                &cl,
-                &state.shown,
-                &state.ids,
+                &state.config,
+                &sb_layout,
+                &data,
                 &state.id_to_key,
+                is_creative,
                 event.screen.mouse,
             ) {
                 return;
@@ -802,18 +1073,25 @@ impl Hooks for Emi {
         let Some(screen_state) = state.history.current() else { return };
         let bom_report = state.current_bom(host);
         let open_station = State::open_station(host);
-        let layout = compute_layout_with_station(
+        let opts = RecipeScreenOpts::from_config(&state.config, state.bom_crafting_mode, state.bom_pan, state.bom_zoom)
+            .with_left_panel_right(state.last_left_panel_right);
+        let layout = compute_layout_full(
             screen_state,
             state.last_screen_size[0],
             state.last_screen_size[1],
             state.last_right_panel_left,
             bom_report.as_ref(),
             open_station,
+            &state.defaults,
+            opts,
         );
         let inventory = recipes::inventory_snapshot(host, &state.ids);
         ui::draw_recipe_tooltip(
             host,
             event.draw,
+            &state.config,
+            &state.index,
+            &state.defaults,
             screen_state,
             &layout,
             &state.id_to_key,
@@ -829,38 +1107,248 @@ impl Hooks for Emi {
         host: &dyn ClientHost,
         event: &mut ScreenMouseButtonPressedPreEvent<'_>,
     ) -> Flow {
+        let [mx, my] = event.screen.mouse;
+        let right_click = event.button == 1;
+        let shift = (event.modifiers & 1) != 0;
+        let ctrl = (event.modifiers & 2) != 0 || (event.modifiers & 8) != 0;
+
         if !is_supported_screen(event.screen.id) {
             return Flow::Continue;
         }
         let Ok(mut state) = self.state.try_lock() else {
             return Flow::Continue;
         };
-        let [mx, my] = event.screen.mouse;
         state.last_mouse = [mx, my];
-        let right_click = event.button == 1;
-        let shift = (event.modifiers & 1) != 0;
 
-        // 1. Dedicated Left-Hand Favourites Sidebar clicks.
-        if let Some(fl) = state.current_favorites_layout() {
-            match hit_test_favorites(&fl, mx, my) {
-                FavoritesHit::PrevPage => {
-                    state.fav_page = wrap_index(fl.page as isize - 1, fl.page_count);
+        // 0. EMI Config Screen overlay (works identically over Inventory, Creative, and all containers!)
+        if let Some(cs) = state.config_screen.clone() {
+            let layout =
+                compute_config_screen_layout(&state.config, &cs, state.last_screen_size[0], state.last_screen_size[1]);
+            let hit = hit_test_config_screen(&layout, mx, my);
+            if let Some(cs_mut) = state.config_screen.as_mut() {
+                cs_mut.search_focused = matches!(hit, ConfigHit::SearchBox);
+                if !matches!(hit, ConfigHit::Primary(_)) {
+                    cs_mut.listening_bind = None;
+                }
+            }
+            match hit {
+                ConfigHit::SearchBox => {
+                    if right_click {
+                        if let Some(cs_mut) = state.config_screen.as_mut() {
+                            cs_mut.search.clear();
+                            cs_mut.scroll = 0.0;
+                        }
+                    }
+                }
+                ConfigHit::Tab(t) => {
+                    if let Some(cs_mut) = state.config_screen.as_mut() {
+                        cs_mut.active_tab = t;
+                        cs_mut.scroll = 0.0;
+                    }
+                }
+                ConfigHit::Primary(field) => {
+                    let is_bind = matches!(
+                        field,
+                        ConfigField::BindToggleVisibility
+                            | ConfigField::BindFocusSearch
+                            | ConfigField::BindClearSearch
+                            | ConfigField::BindDisplayAllRecipes
+                            | ConfigField::BindViewRecipes
+                            | ConfigField::BindViewUses
+                            | ConfigField::BindFavorite
+                            | ConfigField::BindDefaultStack
+                            | ConfigField::BindViewTree
+                            | ConfigField::BindViewStackTree
+                            | ConfigField::BindBack
+                            | ConfigField::BindForward
+                            | ConfigField::BindCopyId
+                            | ConfigField::BindHideStack
+                            | ConfigField::BindHideStackById
+                    );
+                    if is_bind {
+                        if let Some(cs_mut) = state.config_screen.as_mut() {
+                            if right_click {
+                                cs_mut.listening_bind = None;
+                                mutate_config_field(
+                                    &mut state.config,
+                                    field,
+                                    ConfigMutation::SetBind(KeyBind::unbound()),
+                                );
+                                state.pending.push(PendingAction::SaveConfig);
+                            } else {
+                                cs_mut.listening_bind = Some(field);
+                            }
+                        }
+                    } else {
+                        let reload =
+                            mutate_config_field(&mut state.config, field, ConfigMutation::Primary { right_click });
+                        state.refilter();
+                        state.pending.push(PendingAction::SaveConfig);
+                        state.pending.push(PendingAction::SyncLegacySettings);
+                        if reload {
+                            state.pending.push(PendingAction::ReloadIndex);
+                        }
+                    }
+                }
+                ConfigHit::Minus(field) | ConfigHit::Plus(field) => {
+                    let step = layout
+                        .rows
+                        .iter()
+                        .find(|r| r.field == field)
+                        .and_then(|r| match r.control {
+                            emi_core::config_screen::ConfigControlKind::IntStepper { step, .. } => Some(step as i32),
+                            _ => None,
+                        })
+                        .unwrap_or(1);
+                    let mult = if shift { 5 } else { 1 };
+                    let delta = if matches!(hit, ConfigHit::Minus(_)) { -step * mult } else { step * mult };
+                    mutate_config_field(&mut state.config, field, ConfigMutation::StepInt(delta));
+                    state.pending.push(PendingAction::SaveConfig);
+                }
+                ConfigHit::Reset(field) => {
+                    let reload = mutate_config_field(&mut state.config, field, ConfigMutation::Reset);
+                    state.refilter();
+                    state.pending.push(PendingAction::SaveConfig);
+                    state.pending.push(PendingAction::SyncLegacySettings);
+                    if reload {
+                        state.pending.push(PendingAction::ReloadIndex);
+                    }
+                }
+                ConfigHit::Revert => {
+                    if let Some(backup) = state.config_screen.as_ref().map(|c| c.backup.clone()) {
+                        state.config = backup;
+                        state.refilter();
+                        state.pending.push(PendingAction::SaveConfig);
+                        state.pending.push(PendingAction::SyncLegacySettings);
+                        state.pending.push(PendingAction::ReloadIndex);
+                    }
+                }
+                ConfigHit::Defaults => {
+                    state.config = EmiConfig::default();
+                    state.refilter();
+                    state.pending.push(PendingAction::SaveConfig);
+                    state.pending.push(PendingAction::SyncLegacySettings);
+                    state.pending.push(PendingAction::ReloadIndex);
+                }
+                ConfigHit::Done => {
+                    state.config_screen = None;
+                    state.pending.push(PendingAction::SaveConfig);
+                }
+                ConfigHit::Outside => {
+                    if !rect_contains(layout.panel, mx, my) {
+                        state.config_screen = None;
+                        state.pending.push(PendingAction::SaveConfig);
+                    }
+                }
+                ConfigHit::Row(_) => {}
+            }
+            return Flow::Cancel;
+        }
+
+        // 1. Unified SidebarManager clicks
+        if state.config.enabled {
+            let sb_layout = state.current_sidebar_layout();
+            match hit_test_sidebar_manager(&sb_layout, mx, my) {
+                SidebarHit::ConfigButton => {
+                    state.config_screen = Some(ConfigScreenState::open(&state.config));
                     state.search_focused = false;
-                    state.creative_search_focused = false;
                     return Flow::Cancel;
                 }
-                FavoritesHit::NextPage => {
-                    state.fav_page = wrap_index(fl.page as isize + 1, fl.page_count);
-                    state.search_focused = false;
-                    state.creative_search_focused = false;
+                SidebarHit::TreeButton => {
+                    state.open_active_tree();
                     return Flow::Cancel;
                 }
-                FavoritesHit::Slot(idx) => {
+                SidebarHit::SearchBox => {
+                    state.search_focused = true;
+                    if right_click {
+                        state.query.clear();
+                        state.search_history.reset_cursor();
+                        state.refilter();
+                    } else if state.tick_counter.saturating_sub(state.last_search_click_tick) <= 8 {
+                        state.search_highlight = !state.search_highlight;
+                        state.last_search_click_tick = 0;
+                    } else {
+                        state.last_search_click_tick = state.tick_counter;
+                    }
+                    return Flow::Cancel;
+                }
+                SidebarHit::PrevPage(side) => {
+                    if let Some(p) = sb_layout.panel(side) {
+                        state.sidebar_state.side_mut(side).page = wrap_index(p.page as isize - 1, p.page_count);
+                    }
                     state.search_focused = false;
-                    state.creative_search_focused = false;
-                    if let Some(key) = state.favorites.get(idx).cloned() {
-                        let entry = ItemEntry::with_components(key.id, 1, key.components);
-                        if host.setting_bool(CHEAT) == Some(true) {
+                    return Flow::Cancel;
+                }
+                SidebarHit::NextPage(side) => {
+                    if let Some(p) = sb_layout.panel(side) {
+                        state.sidebar_state.side_mut(side).page = wrap_index(p.page as isize + 1, p.page_count);
+                    }
+                    state.search_focused = false;
+                    return Flow::Cancel;
+                }
+                SidebarHit::CycleType(side) => {
+                    let sb_cfg = state.config.sidebar(side).clone();
+                    let delta = if shift || right_click { -1 } else { 1 };
+                    state.sidebar_state.side_mut(side).cycle_type(&sb_cfg, delta);
+                    state.search_focused = false;
+                    return Flow::Cancel;
+                }
+                SidebarHit::Slot { kind, index, .. } => {
+                    state.search_focused = false;
+                    if kind == SidebarType::Chess {
+                        if right_click {
+                            state.chess.reset();
+                        } else {
+                            state.chess.click_square(index);
+                        }
+                        return Flow::Cancel;
+                    }
+
+                    // Drag-to-reorder user favorites
+                    if kind == SidebarType::Favorites && !right_click && index < state.favorites.len() {
+                        state.drag_fav_from = Some(index);
+                    }
+
+                    // Synthetic BoM crafting step click
+                    if kind == SidebarType::Favorites && index >= state.favorites.len() {
+                        let syn = state.synthetic_favorites.get(index - state.favorites.len()).cloned();
+                        if let Some(s) = syn {
+                            if !right_click {
+                                if let Some(rec_id) = &s.recipe_id {
+                                    if let Some(rec) = state.index.get_by_id(rec_id).cloned() {
+                                        state.trigger_fill_recipe(host, &rec, shift);
+                                        return Flow::Cancel;
+                                    }
+                                }
+                            }
+                            state.open_recipes(&s.item, right_click);
+                        }
+                        return Flow::Cancel;
+                    }
+
+                    // Craftables click fills/crafts on left click, opens recipes on right click
+                    if kind == SidebarType::Craftables {
+                        if let Some((entry, rec_id)) = state.craftables.get(index).cloned() {
+                            if !right_click {
+                                if let Some(rec) = state.index.get_by_id(&rec_id).cloned() {
+                                    state.trigger_fill_recipe(host, &rec, shift);
+                                    return Flow::Cancel;
+                                }
+                            }
+                            state.open_recipes(&entry, false);
+                        }
+                        return Flow::Cancel;
+                    }
+
+                    let entry = state.sidebar_data().entry_at(kind, index);
+                    if let Some(entry) = entry {
+                        // Index edit mode: Ctrl+Click hides stack, Ctrl+Shift+Click hides all variants of item id.
+                        if kind == SidebarType::Index && state.config.edit_mode && ctrl && !right_click {
+                            state.toggle_hidden(entry.identity(), shift);
+                            return Flow::Cancel;
+                        }
+                        let is_creative = host.local_player().and_then(|p| p.is_creative(host)).unwrap_or(false);
+                        if state.config.cheat_mode.is_active(is_creative) {
                             state.pending.push(PendingAction::Give { entry, full: !right_click });
                         } else {
                             state.open_recipes(&entry, right_click);
@@ -868,83 +1356,20 @@ impl Hooks for Emi {
                     }
                     return Flow::Cancel;
                 }
-                FavoritesHit::Body => {
+                SidebarHit::PanelBody(_) => {
                     state.search_focused = false;
-                    state.creative_search_focused = false;
                     return Flow::Cancel;
                 }
-                FavoritesHit::Outside => {}
-            }
-        }
-
-        // 2. Creative Mode Right-Hand Searchable Item Panel clicks.
-        if let Some(cl) = state.current_creative_panel_layout() {
-            match hit_test_creative_panel(&cl, mx, my) {
-                CreativePanelHit::PrevPage => {
-                    state.creative_page = wrap_index(cl.page as isize - 1, cl.page_count);
-                    state.creative_search_focused = false;
-                    return Flow::Cancel;
-                }
-                CreativePanelHit::NextPage => {
-                    state.creative_page = wrap_index(cl.page as isize + 1, cl.page_count);
-                    state.creative_search_focused = false;
-                    return Flow::Cancel;
-                }
-                CreativePanelHit::SearchBox => {
-                    state.creative_search_focused = true;
-                    if right_click {
-                        state.query.clear();
-                        state.creative_page = 0;
-                        state.refilter();
-                        state.pending.push(PendingAction::ClearSearch);
-                    }
-                    return Flow::Cancel;
-                }
-                CreativePanelHit::Slot(idx) => {
-                    state.creative_search_focused = false;
-                    if let Some(stack) = state.shown.get(idx).cloned() {
-                        if let Some(entry) = state.stack_to_entry(&stack) {
-                            if host.setting_bool(CHEAT) == Some(true) {
-                                state.pending.push(PendingAction::Give { entry, full: !right_click });
-                            } else {
-                                state.open_recipes(&entry, right_click);
-                            }
-                        }
-                    }
-                    return Flow::Cancel;
-                }
-                CreativePanelHit::Body => {
-                    state.creative_search_focused = false;
-                    return Flow::Cancel;
-                }
-                CreativePanelHit::Outside => {
-                    state.creative_search_focused = false;
+                SidebarHit::Outside => {
+                    state.search_focused = false;
                 }
             }
         }
-
-        // 3. Survival right-side native panel search box tracking & right-click clear.
-        if event.screen.id == "inventory" {
-            if let Some(rp) = state.last_right_panel_left {
-                if mx >= rp {
-                    let on_search = my >= state.last_screen_size[1] - 26.0;
-                    if on_search && right_click {
-                        state.search_focused = true;
-                        state.pending.push(PendingAction::ClearSearch);
-                        return Flow::Cancel;
-                    }
-                    state.search_focused = on_search;
-                    return Flow::Continue;
-                }
-            }
-        }
-        state.search_focused = false;
 
         if !state.history.is_open() {
             return Flow::Continue;
         }
 
-        // Mouse Back (3) and Mouse Forward (4) navigate EMI history.
         if event.button == 3 {
             state.history.back();
             return Flow::Cancel;
@@ -1025,7 +1450,8 @@ impl Hooks for Emi {
             }
             HitTarget::RecipeSlot { stacks, .. } => {
                 if let Some(entry) = ui::cycling_stack(&stacks, cycle).cloned() {
-                    if host.setting_bool(CHEAT) == Some(true) && shift {
+                    let is_creative = host.local_player().and_then(|p| p.is_creative(host)).unwrap_or(false);
+                    if state.config.cheat_mode.is_active(is_creative) && shift {
                         state.pending.push(PendingAction::Give { entry, full: !right_click });
                     } else {
                         state.open_recipes(&entry, right_click);
@@ -1037,7 +1463,7 @@ impl Hooks for Emi {
                 state.open_fluid_recipes(&fluid.id, right_click);
                 Flow::Cancel
             }
-            HitTarget::FillButton { recipe_index, recipe_id } => {
+            HitTarget::FillButton { recipe_index, .. } => {
                 if !right_click {
                     let chosen_recipe = state
                         .history
@@ -1045,17 +1471,8 @@ impl Hooks for Emi {
                         .and_then(|cur| cur.active_tab())
                         .and_then(|tab| tab.recipes.get(recipe_index))
                         .cloned();
-                    let open_station = State::open_station(host);
-                    if let (Some(station), Some(rec)) = (open_station, chosen_recipe) {
-                        if !station.is_crafting_grid() && station.supports_category(&rec.category) {
-                            state.pending.push(PendingAction::TransferStation { station, recipe: rec, max: shift });
-                            state.history.close();
-                            return Flow::Cancel;
-                        }
-                    }
-                    if !recipe_id.is_empty() {
-                        state.pending.push(PendingAction::TransferRecipe { id: recipe_id, max: shift });
-                        state.history.close();
+                    if let Some(rec) = chosen_recipe {
+                        state.trigger_fill_recipe(host, &rec, shift);
                     }
                 }
                 Flow::Cancel
@@ -1068,7 +1485,20 @@ impl Hooks for Emi {
                     .and_then(|tab| tab.recipes.get(recipe_index))
                     .cloned();
                 if let Some(rec) = recipe {
-                    state.history.open(RecipeScreenState::bom(rec));
+                    state.open_bom(rec);
+                }
+                Flow::Cancel
+            }
+            HitTarget::DefaultButton { recipe_index, .. } => {
+                let recipe = state
+                    .history
+                    .current()
+                    .and_then(|cur| cur.active_tab())
+                    .and_then(|tab| tab.recipes.get(recipe_index))
+                    .cloned();
+                if let Some(rec) = recipe {
+                    state.defaults.toggle(&rec);
+                    state.pending.push(PendingAction::SaveDefaults);
                 }
                 Flow::Cancel
             }
@@ -1088,6 +1518,7 @@ impl Hooks for Emi {
                                 resolutions.set_recipe(rt.slot_key, out.identity(), chosen_recipe.id);
                             }
                         }
+                        state.sync_active_tree_from_history();
                     }
                 }
                 Flow::Cancel
@@ -1102,6 +1533,7 @@ impl Hooks for Emi {
                         if let Some(RecipeScreenState::Bom { resolutions, .. }) = state.history.current_mut() {
                             resolutions.recipes.insert(rt.key, NodeResolution::Raw);
                         }
+                        state.sync_active_tree_from_history();
                     }
                 }
                 Flow::Cancel
@@ -1114,13 +1546,29 @@ impl Hooks for Emi {
                 if let Some(RecipeScreenState::Bom { resolutions, .. }) = state.history.current_mut() {
                     *resolutions = Default::default();
                 }
+                state.bom_pan = [0.0, 0.0];
+                state.bom_zoom = 0;
+                state.sync_active_tree_from_history();
+                Flow::Cancel
+            }
+            HitTarget::BomCraftingMode => {
+                state.bom_crafting_mode = !state.bom_crafting_mode;
+                state.sync_active_tree_from_history();
+                state.refresh_live_inventory_views(host);
                 Flow::Cancel
             }
             HitTarget::BomBatchDelta(delta) => {
-                let step = if shift { delta * 8 } else { delta };
-                if let Some(cur) = state.history.current_mut() {
-                    cur.step_bom_batches(step);
+                if ctrl {
+                    if let Some(RecipeScreenState::Bom { batches, .. }) = state.history.current_mut() {
+                        *batches = if delta > 0 { (*batches * 2).min(64) } else { (*batches / 2).max(1) };
+                    }
+                } else {
+                    let step = if shift { delta * 16 } else { delta };
+                    if let Some(cur) = state.history.current_mut() {
+                        cur.step_bom_batches(step);
+                    }
                 }
+                state.sync_active_tree_from_history();
                 Flow::Cancel
             }
             HitTarget::BomIdealBatch => {
@@ -1130,6 +1578,7 @@ impl Hooks for Emi {
                         cur.set_bom_batches(ideal);
                     }
                 }
+                state.sync_active_tree_from_history();
                 Flow::Cancel
             }
             HitTarget::BomTreeNode(idx) => {
@@ -1144,6 +1593,21 @@ impl Hooks for Emi {
                                     resolutions.toggle_collapsed(node.key);
                                 }
                             }
+                            state.sync_active_tree_from_history();
+                        }
+                    } else if shift && !node.is_root {
+                        // Shift+Left-click auto-resolves using items in inventory!
+                        let candidates = if node.slot_alternatives.is_empty() {
+                            vec![ItemEntry::with_components(node.key.id.clone(), 1, node.key.components.clone())]
+                        } else {
+                            node.slot_alternatives.clone()
+                        };
+                        let inv = recipes::inventory_snapshot(host, &state.ids);
+                        if let Some((out_key, rec_id)) = auto_resolve_node(&state.index, &candidates, &inv) {
+                            if let Some(RecipeScreenState::Bom { resolutions, .. }) = state.history.current_mut() {
+                                resolutions.set_recipe(node.slot_key, out_key, rec_id);
+                            }
+                            state.sync_active_tree_from_history();
                         }
                     } else if node.alternative_count > 0 {
                         let candidates = if node.slot_alternatives.is_empty() {
@@ -1163,7 +1627,14 @@ impl Hooks for Emi {
                 state.open_recipes(&entry, right_click);
                 Flow::Cancel
             }
-            HitTarget::DecorationTooltip(_) | HitTarget::PanelBody => Flow::Cancel,
+            HitTarget::PanelBody => {
+                // Start BoM tree pan drag when clicking inside the tree viewport
+                if layout.bom.as_ref().is_some_and(|b| rect_contains(b.tree_clip, mx, my)) {
+                    state.bom_dragging = true;
+                }
+                Flow::Cancel
+            }
+            HitTarget::DecorationTooltip(_) => Flow::Cancel,
             HitTarget::Outside => {
                 state.history.close();
                 Flow::Cancel
@@ -1171,13 +1642,59 @@ impl Hooks for Emi {
         }
     }
 
-    fn screen_mouse_scrolled_pre(&self, host: &dyn ClientHost, event: &mut ScreenMouseScrolledPreEvent<'_>) -> Flow {
+    fn screen_mouse_dragged_pre(&self, host: &dyn ClientHost, event: &mut ScreenMouseDraggedPreEvent<'_>) -> Flow {
         if !is_supported_screen(event.screen.id) {
             return Flow::Continue;
         }
         let Ok(mut state) = self.state.try_lock() else {
             return Flow::Continue;
         };
+        state.last_mouse = event.screen.mouse;
+        if state.bom_dragging && matches!(state.history.current(), Some(RecipeScreenState::Bom { .. })) {
+            state.bom_pan[0] = (state.bom_pan[0] + event.delta[0] as f32).clamp(-240.0, 240.0);
+            state.bom_pan[1] = (state.bom_pan[1] + event.delta[1] as f32).clamp(-160.0, 160.0);
+            let _ = host;
+            return Flow::Cancel;
+        }
+        if state.drag_fav_from.is_some() {
+            return Flow::Cancel;
+        }
+        Flow::Continue
+    }
+
+    fn screen_mouse_button_released_pre(
+        &self,
+        _host: &dyn ClientHost,
+        event: &mut ScreenMouseButtonReleasedPreEvent<'_>,
+    ) -> Flow {
+        if !is_supported_screen(event.screen.id) {
+            return Flow::Continue;
+        }
+        let Ok(mut state) = self.state.try_lock() else {
+            return Flow::Continue;
+        };
+        if state.bom_dragging {
+            state.bom_dragging = false;
+            return Flow::Cancel;
+        }
+        if let Some(from) = state.drag_fav_from.take() {
+            let [mx, my] = event.screen.mouse;
+            let sb_layout = state.current_sidebar_layout();
+            if let SidebarHit::Slot { kind: SidebarType::Favorites, index: to, .. } =
+                hit_test_sidebar_manager(&sb_layout, mx, my)
+            {
+                if from < state.favorites.len() && to < state.favorites.len() && from != to {
+                    let item = state.favorites.remove(from);
+                    state.favorites.insert(to, item);
+                    state.pending.push(PendingAction::SaveFavorites);
+                }
+            }
+            return Flow::Cancel;
+        }
+        Flow::Continue
+    }
+
+    fn screen_mouse_scrolled_pre(&self, host: &dyn ClientHost, event: &mut ScreenMouseScrolledPreEvent<'_>) -> Flow {
         let [mx, my] = event.screen.mouse;
         let delta: isize = if event.scroll[1] > 0.0 {
             -1
@@ -1187,23 +1704,47 @@ impl Hooks for Emi {
             0
         };
 
-        // Scroll wheel over left-hand Favourites Sidebar pages favourites.
-        if let Some(fl) = state.current_favorites_layout() {
-            if rect_contains(fl.panel, mx, my) {
-                if delta != 0 && fl.page_count > 1 {
-                    state.fav_page = wrap_index(fl.page as isize + delta, fl.page_count);
-                }
-                return Flow::Cancel;
+        if !is_supported_screen(event.screen.id) {
+            return Flow::Continue;
+        }
+        let Ok(mut state) = self.state.try_lock() else {
+            return Flow::Continue;
+        };
+
+        // Config screen scrolling
+        if let Some(cs) = state.config_screen.clone() {
+            let layout =
+                compute_config_screen_layout(&state.config, &cs, state.last_screen_size[0], state.last_screen_size[1]);
+            if let Some(cs_mut) = state.config_screen.as_mut() {
+                cs_mut.scroll = (cs_mut.scroll + delta as f32 * 22.0).clamp(0.0, layout.max_scroll);
             }
+            return Flow::Cancel;
         }
 
-        // Scroll wheel over Creative right-hand item panel pages items.
-        if let Some(cl) = state.current_creative_panel_layout() {
-            if rect_contains(cl.panel, mx, my) {
-                if delta != 0 && cl.page_count > 1 {
-                    state.creative_page = wrap_index(cl.page as isize + delta, cl.page_count);
+        // Scroll wheel over any EMI sidebar pages that sidebar (or subpanel)
+        if state.config.enabled {
+            let sb_layout = state.current_sidebar_layout();
+            for panel in &sb_layout.panels {
+                if rect_contains(panel.panel, mx, my) {
+                    if delta != 0 {
+                        for sub in &panel.subpanels {
+                            if rect_contains(sub.rect, mx, my) && sub.page_count > 1 {
+                                let side_st = state.sidebar_state.side_mut(panel.side);
+                                if side_st.subpanel_pages.len() <= sub.subpanel_index {
+                                    side_st.subpanel_pages.resize(sub.subpanel_index + 1, 0);
+                                }
+                                side_st.subpanel_pages[sub.subpanel_index] =
+                                    wrap_index(sub.page as isize + delta, sub.page_count);
+                                return Flow::Cancel;
+                            }
+                        }
+                        if panel.page_count > 1 {
+                            state.sidebar_state.side_mut(panel.side).page =
+                                wrap_index(panel.page as isize + delta, panel.page_count);
+                        }
+                    }
+                    return Flow::Cancel;
                 }
-                return Flow::Cancel;
             }
         }
 
@@ -1218,6 +1759,25 @@ impl Hooks for Emi {
         }
         if delta != 0 {
             let shift = (event.modifiers & 1) != 0;
+            let ctrl = (event.modifiers & 2) != 0 || (event.modifiers & 8) != 0;
+            if let Some(bom) = &layout.bom {
+                if rect_contains(bom.batch_label_rect, mx, my) {
+                    if ctrl {
+                        if let Some(RecipeScreenState::Bom { batches, .. }) = state.history.current_mut() {
+                            *batches = if delta < 0 { (*batches * 2).min(64) } else { (*batches / 2).max(1) };
+                        }
+                    } else {
+                        let step = if shift { -delta as i32 * 16 } else { -delta as i32 };
+                        if let Some(cur) = state.history.current_mut() {
+                            cur.step_bom_batches(step);
+                        }
+                    }
+                    state.sync_active_tree_from_history();
+                } else if rect_contains(bom.tree_clip, mx, my) {
+                    state.bom_zoom = (state.bom_zoom - delta as i32).clamp(-3, 3);
+                }
+                return Flow::Cancel;
+            }
             let on_tabs = my < layout.panel[1];
             if let Some(cur) = state.history.current_mut() {
                 if shift || on_tabs {
@@ -1234,132 +1794,246 @@ impl Hooks for Emi {
     }
 
     fn screen_char_typed_pre(&self, _host: &dyn ClientHost, event: &mut ScreenCharTypedPreEvent<'_>) -> Flow {
-        if event.screen.id != "creative" {
-            return Flow::Continue;
-        }
-        let Ok(mut state) = self.state.try_lock() else {
-            return Flow::Continue;
-        };
-        if !state.creative_search_focused {
-            return Flow::Continue;
-        }
-        if !event.c.is_control() && state.query.chars().count() < 50 {
-            state.query.push(event.c);
-            state.creative_page = 0;
-            state.refilter();
-        }
-        Flow::Cancel
-    }
-
-    fn screen_key_pressed_pre(&self, host: &dyn ClientHost, event: &mut ScreenKeyPressedPreEvent<'_>) -> Flow {
         if !is_supported_screen(event.screen.id) {
             return Flow::Continue;
         }
         let Ok(mut state) = self.state.try_lock() else {
             return Flow::Continue;
         };
-        let mods = event.modifiers;
-        let [mx, my] = state.last_mouse;
-
-        // Creative right-panel search box editing (Backspace / Escape / Enter).
-        if event.screen.id == "creative" && state.creative_search_focused {
-            match event.key {
-                "key.keyboard.escape" | "key.keyboard.enter" | "key.keyboard.kp.enter" => {
-                    state.creative_search_focused = false;
-                    return Flow::Cancel;
-                }
-                "key.keyboard.backspace" => {
-                    state.query.pop();
-                    state.creative_page = 0;
-                    state.refilter();
-                    return Flow::Cancel;
-                }
-                _ => {
-                    // Swallow letter keys while typing in our creative search box so `E` doesn't close Creative!
-                    return Flow::Cancel;
-                }
+        if let Some(cs) = state.config_screen.as_mut() {
+            if cs.search_focused && !cs.is_listening() && !event.c.is_control() && cs.search.chars().count() < 50 {
+                cs.search.push(event.c);
+                cs.scroll = 0.0;
             }
-        }
-
-        // Escape always closes the EMI Recipe Screen first (leaving the container screen open).
-        if state.history.is_open() && event.key == "key.keyboard.escape" {
-            state.history.close();
-            state.search_focused = false;
-            state.creative_search_focused = false;
             return Flow::Cancel;
         }
-
-        // While typing in the right-side survival search box, pass all other keys through.
-        if state.search_focused {
+        if !state.search_focused || !state.config.enabled {
             return Flow::Continue;
         }
-
-        let is_recipes = matches_keybind(host, KEY_RECIPES, DEFAULT_KEY_RECIPES, event.key, mods);
-        let is_uses = matches_keybind(host, KEY_USES, DEFAULT_KEY_USES, event.key, mods);
-        let is_fav = matches_keybind(host, KEY_FAVORITE, DEFAULT_KEY_FAVORITE, event.key, mods);
-        let is_back = matches_keybind(host, KEY_BACK, DEFAULT_KEY_BACK, event.key, mods);
-
-        // 1. Key press while hovering our Left-Hand Favourites Sidebar.
-        if (is_recipes || is_uses || is_fav)
-            && let Some(fl) = state.current_favorites_layout()
-            && let FavoritesHit::Slot(idx) = hit_test_favorites(&fl, mx, my)
-            && let Some(key) = state.favorites.get(idx).cloned()
-        {
-            let entry = ItemEntry::with_components(key.id.clone(), 1, key.components.clone());
-            if is_fav {
-                state.toggle_favorite(key);
-                state.pending.push(PendingAction::SaveFavorites);
-                state.pending.push(PendingAction::RefreshItems);
-            } else {
-                state.open_recipes(&entry, is_uses);
-            }
-            return Flow::Cancel;
+        if !event.c.is_control() && state.query.chars().count() < 80 {
+            state.query.push(event.c);
+            state.search_history.reset_cursor();
+            state.refilter();
         }
+        Flow::Cancel
+    }
 
-        // 2. Key press while hovering our Creative Right-Hand Item Panel.
-        if (is_recipes || is_uses || is_fav)
-            && let Some(cl) = state.current_creative_panel_layout()
-            && let CreativePanelHit::Slot(idx) = hit_test_creative_panel(&cl, mx, my)
-            && let Some(stack) = state.shown.get(idx).cloned()
-            && let Some(entry) = state.stack_to_entry(&stack)
-        {
-            if is_fav {
-                state.toggle_favorite(entry.identity());
-                state.pending.push(PendingAction::SaveFavorites);
-                state.pending.push(PendingAction::RefreshItems);
-            } else {
-                state.open_recipes(&entry, is_uses);
-            }
-            return Flow::Cancel;
+    fn screen_key_pressed_pre(&self, host: &dyn ClientHost, event: &mut ScreenKeyPressedPreEvent<'_>) -> Flow {
+        let mods = event.modifiers;
+        let shift = (mods & 1) != 0;
+        let ctrl = (mods & 2) != 0 || (mods & 8) != 0;
+        let alt = (mods & 4) != 0;
+
+        if !is_supported_screen(event.screen.id) {
+            return Flow::Continue;
         }
+        let Ok(mut state) = self.state.try_lock() else {
+            return Flow::Continue;
+        };
+        let [mx, my] = state.last_mouse;
 
-        // 3. When Recipe Screen is NOT open: support Creative Inventory slot lookups via
-        // `host.screen_hovered_item()` falling back to the last rendered tooltip item.
-        if !state.history.is_open() {
-            if event.screen.id == "creative" && (is_recipes || is_uses || is_fav) {
-                let hovered = host.screen_hovered_item().or_else(|| {
-                    state.last_tooltip_item.filter(|(_, ts)| ts.elapsed().as_millis() <= 250).map(|(k, _)| k)
-                });
-                if let Some(item_key) = hovered {
-                    if let Some(id) = state.ids.get(&item_key).cloned() {
-                        let entry = ItemEntry::plain(id);
-                        if is_fav {
-                            state.toggle_favorite(entry.identity());
-                            state.pending.push(PendingAction::SaveFavorites);
-                            state.pending.push(PendingAction::RefreshItems);
-                        } else {
-                            state.open_recipes(&entry, is_uses);
+        // 0. EMI Config Screen overlay key handling (keybind capture, search edit, Esc to close)
+        if state.config_screen.is_some() {
+            if let Some(listening_field) = state.config_screen.as_ref().and_then(|c| c.listening_bind) {
+                if !is_modifier_key(event.key) {
+                    let new_bind = if event.key == "key.keyboard.escape" {
+                        KeyBind::unbound()
+                    } else {
+                        KeyBind { key: event.key.to_owned(), ctrl, shift, alt }
+                    };
+                    mutate_config_field(&mut state.config, listening_field, ConfigMutation::SetBind(new_bind));
+                    if let Some(cs) = state.config_screen.as_mut() {
+                        cs.listening_bind = None;
+                    }
+                    state.pending.push(PendingAction::SaveConfig);
+                }
+                return Flow::Cancel;
+            }
+            if state.config_screen.as_ref().is_some_and(|c| c.search_focused) {
+                match event.key {
+                    "key.keyboard.escape" | "key.keyboard.enter" | "key.keyboard.kp.enter" => {
+                        if let Some(cs) = state.config_screen.as_mut() {
+                            cs.search_focused = false;
                         }
                         return Flow::Cancel;
                     }
+                    "key.keyboard.backspace" => {
+                        if let Some(cs) = state.config_screen.as_mut() {
+                            cs.search.pop();
+                            cs.scroll = 0.0;
+                        }
+                        return Flow::Cancel;
+                    }
+                    _ => return Flow::Cancel,
+                }
+            }
+            if event.key == "key.keyboard.escape" {
+                state.config_screen = None;
+                state.pending.push(PendingAction::SaveConfig);
+                return Flow::Cancel;
+            }
+            return Flow::Cancel;
+        }
+
+        // Global EMI toggle visibility (`Ctrl+O`) works even when EMI is currently hidden!
+        if state.config.binds.toggle_visibility.matches(event.key, mods) {
+            state.config.enabled = !state.config.enabled;
+            state.search_focused = false;
+            state.pending.push(PendingAction::SaveConfig);
+            return Flow::Cancel;
+        }
+
+        // Unified Search Box keyboard editing
+        if state.search_focused && state.config.enabled {
+            match event.key {
+                "key.keyboard.escape" | "key.keyboard.enter" | "key.keyboard.kp.enter" => {
+                    let q = state.query.clone();
+                    state.search_history.push(&q);
+                    state.search_focused = false;
+                    return Flow::Cancel;
+                }
+                "key.keyboard.backspace" => {
+                    if ctrl {
+                        state.query.clear();
+                    } else {
+                        state.query.pop();
+                    }
+                    state.search_history.reset_cursor();
+                    state.refilter();
+                    return Flow::Cancel;
+                }
+                "key.keyboard.up" => {
+                    let cur = state.query.clone();
+                    if let Some(prev) = state.search_history.up(&cur) {
+                        state.query = prev;
+                        state.refilter();
+                    }
+                    return Flow::Cancel;
+                }
+                "key.keyboard.down" => {
+                    if let Some(next) = state.search_history.down() {
+                        state.query = next;
+                        state.refilter();
+                    }
+                    return Flow::Cancel;
+                }
+                _ => return Flow::Cancel,
+            }
+        }
+
+        // Escape always closes EMI Recipe Screen / BoM first (leaving container screen open).
+        if state.history.is_open() && event.key == "key.keyboard.escape" {
+            state.history.close();
+            return Flow::Cancel;
+        }
+
+        // Global EMI binds (focus search, clear search, display all recipes, open Recipe Tree)
+        if state.config.enabled {
+            if state.config.binds.focus_search.matches(event.key, mods) {
+                state.search_focused = true;
+                return Flow::Cancel;
+            }
+            if state.config.binds.clear_search.matches(event.key, mods) {
+                state.query.clear();
+                state.refilter();
+                return Flow::Cancel;
+            }
+            if state.config.binds.display_all_recipes.matches(event.key, mods) {
+                state.open_all_recipes();
+                return Flow::Cancel;
+            }
+            if state.config.binds.view_tree.matches(event.key, mods) {
+                state.open_active_tree();
+                return Flow::Cancel;
+            }
+        }
+
+        // BoM shortcuts: Ctrl+R random recipe tree, Ctrl+C clear active tree
+        if matches!(state.history.current(), Some(RecipeScreenState::Bom { .. })) && ctrl {
+            if event.key == "key.keyboard.r" {
+                let all_trees = state.index.tree_recipes_all();
+                if !all_trees.is_empty() {
+                    let pick = (state.tick_counter as usize) % all_trees.len();
+                    let rec = all_trees[pick].clone();
+                    state.open_bom(rec);
+                }
+                return Flow::Cancel;
+            }
+            if event.key == "key.keyboard.c" {
+                state.active_tree = None;
+                state.bom_crafting_mode = false;
+                state.synthetic_favorites.clear();
+                state.crafting_mode_needs.clear();
+                state.history.close();
+                return Flow::Cancel;
+            }
+        }
+
+        let is_recipes =
+            state.matches_bind_or_control(host, Some(KEY_RECIPES), &state.config.binds.view_recipes, event.key, mods);
+        let is_uses =
+            state.matches_bind_or_control(host, Some(KEY_USES), &state.config.binds.view_uses, event.key, mods);
+        let is_fav =
+            state.matches_bind_or_control(host, Some(KEY_FAVORITE), &state.config.binds.favorite, event.key, mods);
+        let is_back = state.matches_bind_or_control(host, Some(KEY_BACK), &state.config.binds.back, event.key, mods);
+        let is_forward = state.config.binds.forward.matches(event.key, mods);
+        let is_stack_tree = state.config.binds.view_stack_tree.matches(event.key, mods);
+        let is_hide = state.config.edit_mode && state.config.binds.hide_stack.matches(event.key, mods);
+        let is_hide_id = state.config.edit_mode && state.config.binds.hide_stack_by_id.matches(event.key, mods);
+
+        // 1. Keybinds while hovering any EMI sidebar slot
+        if state.config.enabled && (is_recipes || is_uses || is_fav || is_stack_tree || is_hide || is_hide_id) {
+            let sb_layout = state.current_sidebar_layout();
+            if let SidebarHit::Slot { kind, index, .. } = hit_test_sidebar_manager(&sb_layout, mx, my) {
+                if let Some(entry) = state.sidebar_data().entry_at(kind, index) {
+                    if is_hide || is_hide_id {
+                        state.toggle_hidden(entry.identity(), is_hide_id);
+                    } else if is_fav {
+                        state.toggle_favorite(entry.identity());
+                    } else if is_stack_tree {
+                        if let Some(rec) = state.index.tree_recipes_producing(&entry).first().copied().cloned() {
+                            state.open_bom(rec);
+                        }
+                    } else {
+                        state.open_recipes(&entry, is_uses);
+                    }
+                    return Flow::Cancel;
+                }
+            }
+        }
+
+        // 2. When Recipe Screen is NOT open: full component-aware hovered item lookup via `host.screen_hovered_stack()`!
+        if !state.history.is_open() {
+            if is_recipes || is_uses || is_fav || is_stack_tree {
+                let hovered_entry = host
+                    .screen_hovered_stack()
+                    .and_then(|stack| recipes::stack_to_item_entry(host, &state.ids, &stack))
+                    .or_else(|| {
+                        host.screen_hovered_item().and_then(|k| state.ids.get(&k).cloned()).map(ItemEntry::plain)
+                    });
+                if let Some(entry) = hovered_entry {
+                    if is_fav {
+                        state.toggle_favorite(entry.identity());
+                    } else if is_stack_tree {
+                        if let Some(rec) = state.index.tree_recipes_producing(&entry).first().copied().cloned() {
+                            state.open_bom(rec);
+                        }
+                    } else {
+                        state.open_recipes(&entry, is_uses);
+                    }
+                    return Flow::Cancel;
                 }
             }
             return Flow::Continue;
         }
 
-        // 4. Recipe Screen / BoM keyboard navigation.
+        // 3. Recipe Screen / BoM keyboard navigation
         if is_back {
             state.history.back();
+            return Flow::Cancel;
+        }
+        if is_forward {
+            state.history.forward();
             return Flow::Cancel;
         }
         if event.key == "key.keyboard.e" {
@@ -1385,15 +2059,7 @@ impl Hooks for Emi {
             return Flow::Cancel;
         }
 
-        if is_recipes || is_uses || is_fav {
-            // If hovering the right-side survival item panel, let Horizon's `native_panel_key` deliver `PanelEvent::Key`.
-            if event.screen.id == "inventory" {
-                if let Some(rp) = state.last_right_panel_left {
-                    if mx >= rp {
-                        return Flow::Continue;
-                    }
-                }
-            }
+        if is_recipes || is_uses || is_fav || is_stack_tree {
             if let Some(layout) = state.current_layout(host) {
                 let cycle = state.cycle_tick();
                 match hit_test(&layout, mx, my) {
@@ -1413,8 +2079,11 @@ impl Hooks for Emi {
                         if let Some(entry) = hovered_entry {
                             if is_fav {
                                 state.toggle_favorite(entry.identity());
-                                state.pending.push(PendingAction::SaveFavorites);
-                                state.pending.push(PendingAction::RefreshItems);
+                            } else if is_stack_tree {
+                                if let Some(rec) = state.index.tree_recipes_producing(&entry).first().copied().cloned()
+                                {
+                                    state.open_bom(rec);
+                                }
                             } else {
                                 state.open_recipes(&entry, is_uses);
                             }
@@ -1430,12 +2099,12 @@ impl Hooks for Emi {
 
     fn screen_closing(&self, _host: &dyn ClientHost, _event: &mut ScreenClosingEvent<'_>) {
         if let Ok(mut state) = self.state.try_lock() {
+            state.config_screen = None;
             state.history.close();
             state.search_focused = false;
-            state.creative_search_focused = false;
-            state.last_fav_panel = None;
-            state.last_creative_panel = None;
-            state.last_tooltip_item = None;
+            state.bom_dragging = false;
+            state.drag_fav_from = None;
+            state.last_own_exclusions.clear();
         }
     }
 }

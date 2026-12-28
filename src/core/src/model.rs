@@ -103,15 +103,12 @@ impl FluidEntry {
 
     /// Compact slot/tooltip amount label matching EMI (`1000` -> `"1B"`, `500` -> `"500mB"`).
     pub fn format_amount(&self) -> String {
-        if self.amount_mb == 0 {
-            String::new()
-        } else if self.amount_mb % 1000 == 0 {
-            format!("{}B", self.amount_mb / 1000)
-        } else if self.amount_mb > 1000 && self.amount_mb % 100 == 0 {
-            format!("{}.{}B", self.amount_mb / 1000, (self.amount_mb % 1000) / 100)
-        } else {
-            format!("{}mB", self.amount_mb)
-        }
+        self.format_amount_with(crate::config::FluidUnit::Millibuckets)
+    }
+
+    /// Format amount using the configured `FluidUnit` (`Millibuckets`, `Liters`, `Droplets`).
+    pub fn format_amount_with(&self, unit: crate::config::FluidUnit) -> String {
+        unit.format_amount(self.amount_mb)
     }
 }
 
@@ -134,6 +131,8 @@ pub enum RecipeCategory {
     CampfireCooking,
     Stonecutting,
     Smithing,
+    AnvilRepairing,
+    Grinding,
     Brewing,
     WorldInteraction,
     Composting,
@@ -141,6 +140,7 @@ pub enum RecipeCategory {
     BlockDrops,
     MobDrops,
     ChestLoot,
+    Info,
     Modded { kind: String, icon: String, name: String },
     Tag,
 }
@@ -156,15 +156,18 @@ impl RecipeCategory {
             Self::CampfireCooking => 4,
             Self::Stonecutting => 5,
             Self::Smithing => 6,
-            Self::Brewing => 7,
-            Self::WorldInteraction => 8,
-            Self::Composting => 9,
-            Self::Fuel => 10,
-            Self::BlockDrops => 11,
-            Self::MobDrops => 12,
-            Self::ChestLoot => 13,
-            Self::Modded { .. } => 14,
-            Self::Tag => 15,
+            Self::AnvilRepairing => 7,
+            Self::Grinding => 8,
+            Self::Brewing => 9,
+            Self::WorldInteraction => 10,
+            Self::Composting => 11,
+            Self::Fuel => 12,
+            Self::BlockDrops => 13,
+            Self::MobDrops => 14,
+            Self::ChestLoot => 15,
+            Self::Info => 16,
+            Self::Modded { .. } => 17,
+            Self::Tag => 18,
         }
     }
 
@@ -178,6 +181,8 @@ impl RecipeCategory {
             Self::CampfireCooking => "minecraft:campfire_cooking",
             Self::Stonecutting => "minecraft:stonecutting",
             Self::Smithing => "minecraft:smithing",
+            Self::AnvilRepairing => "emi:anvil_repairing",
+            Self::Grinding => "emi:grinding",
             Self::Brewing => "minecraft:brewing",
             Self::WorldInteraction => "emi:world_interaction",
             Self::Composting => "emi:composting",
@@ -185,6 +190,7 @@ impl RecipeCategory {
             Self::BlockDrops => "emi:block_drops",
             Self::MobDrops => "emi:mob_drops",
             Self::ChestLoot => "emi:chest_loot",
+            Self::Info => "emi:info",
             Self::Modded { kind, .. } => kind.as_str(),
             Self::Tag => "emi:tag",
         }
@@ -200,13 +206,16 @@ impl RecipeCategory {
             Self::CampfireCooking => "minecraft:campfire",
             Self::Stonecutting => "minecraft:stonecutter",
             Self::Smithing => "minecraft:smithing_table",
+            Self::AnvilRepairing => "minecraft:anvil",
+            Self::Grinding => "minecraft:grindstone",
             Self::Brewing => "minecraft:brewing_stand",
-            Self::WorldInteraction => "minecraft:water_bucket",
+            Self::WorldInteraction => "minecraft:grass_block",
             Self::Composting => "minecraft:composter",
             Self::Fuel => "minecraft:coal",
             Self::BlockDrops => "minecraft:iron_pickaxe",
             Self::MobDrops => "minecraft:iron_sword",
             Self::ChestLoot => "minecraft:chest",
+            Self::Info => "minecraft:writable_book",
             Self::Modded { icon, .. } => icon.as_str(),
             Self::Tag => "minecraft:name_tag",
         }
@@ -222,10 +231,16 @@ impl RecipeCategory {
             Self::CampfireCooking => vec!["minecraft:campfire".into(), "minecraft:soul_campfire".into()],
             Self::Stonecutting => vec!["minecraft:stonecutter".into()],
             Self::Smithing => vec!["minecraft:smithing_table".into()],
+            Self::AnvilRepairing => {
+                vec!["minecraft:anvil".into(), "minecraft:chipped_anvil".into(), "minecraft:damaged_anvil".into()]
+            }
+            Self::Grinding => vec!["minecraft:grindstone".into()],
             Self::Brewing => vec!["minecraft:brewing_stand".into()],
             Self::Composting => vec!["minecraft:composter".into()],
             Self::Fuel => vec!["minecraft:furnace".into(), "minecraft:blast_furnace".into(), "minecraft:smoker".into()],
-            Self::WorldInteraction | Self::BlockDrops | Self::MobDrops | Self::ChestLoot | Self::Tag => Vec::new(),
+            Self::WorldInteraction | Self::BlockDrops | Self::MobDrops | Self::ChestLoot | Self::Info | Self::Tag => {
+                Vec::new()
+            }
             Self::Modded { icon, .. } => vec![icon.clone()],
         }
     }
@@ -240,6 +255,8 @@ impl RecipeCategory {
             Self::CampfireCooking => ("emi.category.campfire_cooking", "Campfire Cooking".into()),
             Self::Stonecutting => ("emi.category.stonecutting", "Stonecutting".into()),
             Self::Smithing => ("emi.category.smithing", "Smithing".into()),
+            Self::AnvilRepairing => ("emi.category.anvil_repairing", "Anvil Repairing".into()),
+            Self::Grinding => ("emi.category.grinding", "Grinding".into()),
             Self::Brewing => ("emi.category.brewing", "Brewing".into()),
             Self::WorldInteraction => ("emi.category.world_interaction", "World Interaction".into()),
             Self::Composting => ("emi.category.composting", "Composting".into()),
@@ -247,6 +264,7 @@ impl RecipeCategory {
             Self::BlockDrops => ("emi.category.block_drops", "Block Drops".into()),
             Self::MobDrops => ("emi.category.mob_drops", "Mob Drops".into()),
             Self::ChestLoot => ("emi.category.chest_loot", "Chest Loot".into()),
+            Self::Info => ("emi.category.info", "Information".into()),
             Self::Modded { name, .. } => ("", name.clone()),
             Self::Tag => ("emi.category.tag", "Tag".into()),
         }
@@ -297,6 +315,18 @@ pub enum RecipeKind {
         output: ItemEntry,
         note: String,
     },
+    /// Anvil repairing / enchanting (`EmiAnvilRecipe`, `EmiAnvilRepairItemRecipe`, `EmiAnvilEnchantRecipe`).
+    Anvil { left: Vec<ItemEntry>, right: Vec<ItemEntry>, output: ItemEntry, note: String },
+    /// Grindstone repairing / disenchanting (`EmiGrindstoneRecipe`, `EmiGrindstoneDisenchantingRecipe`).
+    Grinding {
+        top: Vec<ItemEntry>,
+        bottom: Vec<ItemEntry>,
+        output: ItemEntry,
+        xp_range: Option<(u32, u32)>,
+        note: String,
+    },
+    /// Information page (`EmiInfoRecipe`).
+    Info { stacks: Vec<ItemEntry>, text: String },
     /// Brewing Stand (`EmiBrewingRecipe`).
     Brewing { bottle: Vec<ItemEntry>, reagent: Vec<ItemEntry>, output: ItemEntry },
     /// World interaction / fluid container recipe (`EmiWorldInteractionRecipe`).
@@ -354,6 +384,19 @@ impl RecipeEntry {
                     .filter(|s| !s.is_empty())
                     .collect()
             }
+            RecipeKind::Anvil { left, right, .. } => {
+                [left.as_slice(), right.as_slice()].into_iter().filter(|s| !s.is_empty()).collect()
+            }
+            RecipeKind::Grinding { top, bottom, .. } => {
+                [top.as_slice(), bottom.as_slice()].into_iter().filter(|s| !s.is_empty()).collect()
+            }
+            RecipeKind::Info { stacks, .. } => {
+                if stacks.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![stacks.as_slice()]
+                }
+            }
             RecipeKind::Brewing { bottle, reagent, .. } => vec![bottle.as_slice(), reagent.as_slice()],
             RecipeKind::WorldInteraction { left_items, right_items, .. } => {
                 let mut out = Vec::new();
@@ -386,7 +429,10 @@ impl RecipeEntry {
             | RecipeKind::Cooking { output, .. }
             | RecipeKind::Stonecutting { output, .. }
             | RecipeKind::Smithing { output, .. }
+            | RecipeKind::Anvil { output, .. }
+            | RecipeKind::Grinding { output, .. }
             | RecipeKind::Brewing { output, .. } => vec![output],
+            RecipeKind::Info { stacks, .. } => stacks.iter().collect(),
             RecipeKind::WorldInteraction { output_item, .. } => output_item.iter().collect(),
             RecipeKind::Composting { .. } | RecipeKind::Fuel { .. } | RecipeKind::Tag { .. } => Vec::new(),
             RecipeKind::Loot { drops, .. } => drops.iter().map(|d| &d.item).collect(),
@@ -458,6 +504,9 @@ impl RecipeEntry {
             RecipeKind::Cooking { .. } => 82.0,
             RecipeKind::Stonecutting { .. } => 76.0,
             RecipeKind::Smithing { .. } => 112.0,
+            RecipeKind::Anvil { .. } => 125.0,
+            RecipeKind::Grinding { .. } => 112.0,
+            RecipeKind::Info { .. } => 144.0,
             RecipeKind::Brewing { .. } => 96.0,
             RecipeKind::WorldInteraction { output_item, output_fluid, .. } => {
                 let out_n = usize::from(output_item.is_some()) + usize::from(output_fluid.is_some());
@@ -500,6 +549,24 @@ impl RecipeEntry {
                 } else {
                     29.0
                 }
+            }
+            RecipeKind::Anvil { note, .. } => {
+                if note.is_empty() {
+                    20.0
+                } else {
+                    31.0
+                }
+            }
+            RecipeKind::Grinding { note, xp_range, .. } => {
+                if note.is_empty() && xp_range.is_none() {
+                    38.0
+                } else {
+                    48.0
+                }
+            }
+            RecipeKind::Info { text, .. } => {
+                let lines = text.lines().count().clamp(1, 8) as f32;
+                24.0 + lines * 10.0
             }
             RecipeKind::Brewing { .. } => 36.0,
             RecipeKind::WorldInteraction { note, .. } => {
