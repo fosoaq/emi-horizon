@@ -95,6 +95,19 @@ fn rects_almost_equal(a: [f32; 4], b: [f32; 4]) -> bool {
     (a[0] - b[0]).abs() < 0.5 && (a[1] - b[1]).abs() < 0.5 && (a[2] - b[2]).abs() < 0.5 && (a[3] - b[3]).abs() < 0.5
 }
 
+/// Copy an item/recipe/fluid ID to the system clipboard (native builds) and play click feedback.
+fn copy_id_to_clipboard(host: &dyn ClientHost, text: &str) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = host.set_clipboard_text(text);
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = text;
+    }
+    play_click_sound(host);
+}
+
 fn play_click_sound(host: &dyn ClientHost) {
     let _ = host.play_local_sound(&SoundPlay::ui("minecraft:ui.button.click"), 0);
 }
@@ -2478,8 +2491,7 @@ impl Hooks for Emi {
             if let SidebarHit::Slot { kind, index, .. } = hit_test_sidebar_manager(&sb_layout, mx, my) {
                 if let Some(entry) = state.sidebar_data(host).entry_at(kind, index) {
                     if is_copy_id {
-                        let _ = host.set_clipboard_text(&entry.id);
-                        play_click_sound(host);
+                        copy_id_to_clipboard(host, &entry.id);
                     } else if is_hide || is_hide_id {
                         state.toggle_hidden(entry.identity(), is_hide_id);
                     } else if is_fav {
@@ -2507,8 +2519,7 @@ impl Hooks for Emi {
                     });
                 if let Some(entry) = hovered_entry {
                     if is_copy_id {
-                        let _ = host.set_clipboard_text(&entry.id);
-                        play_click_sound(host);
+                        copy_id_to_clipboard(host, &entry.id);
                     } else if is_fav {
                         state.toggle_favorite(entry.identity());
                     } else if is_stack_tree {
@@ -2562,8 +2573,7 @@ impl Hooks for Emi {
                 match hit_test(&layout, mx, my) {
                     HitTarget::FluidSlot(fluid) if !is_fav => {
                         if is_copy_id {
-                            let _ = host.set_clipboard_text(&fluid.id);
-                            play_click_sound(host);
+                            copy_id_to_clipboard(host, &fluid.id);
                         } else {
                             state.open_fluid_recipes(&fluid.id, is_uses);
                         }
@@ -2577,11 +2587,9 @@ impl Hooks for Emi {
                             .cloned();
                         if is_copy_id {
                             if let Some(r) = rec.filter(|r| !r.id.is_empty()) {
-                                let _ = host.set_clipboard_text(&r.id);
-                                play_click_sound(host);
+                                copy_id_to_clipboard(host, &r.id);
                             } else if let Some(entry) = ui::cycling_stack(&stacks, cycle) {
-                                let _ = host.set_clipboard_text(&entry.id);
-                                play_click_sound(host);
+                                copy_id_to_clipboard(host, &entry.id);
                             }
                         } else if is_default_stack && is_output {
                             if let Some(r) = rec.filter(|r| r.supports_tree) {
@@ -2603,8 +2611,7 @@ impl Hooks for Emi {
                         };
                         if let Some(entry) = hovered_entry {
                             if is_copy_id {
-                                let _ = host.set_clipboard_text(&entry.id);
-                                play_click_sound(host);
+                                copy_id_to_clipboard(host, &entry.id);
                             } else if is_fav {
                                 state.toggle_favorite(entry.identity());
                             } else if is_stack_tree {
