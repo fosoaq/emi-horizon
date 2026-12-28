@@ -4,7 +4,9 @@ An item index, recipe viewer, and Recipe Tree (Bill of Materials) mod for
 [Horizon](https://playhorizon.dev), the Rust client for Minecraft: Java Edition.
 
 - **Port of**: [EMI](https://github.com/emilyploszaj/emi) by Emi (MIT).
-- **Target**: Horizon `26.3`, mod API `0.2` (`side = "both"`, optional networking, no mixins). The
+- **Target**: Horizon `26.3`, mod API `0.2` (`side = "client"` so joining any Horizon server works
+  without requiring EMI on the server; optional networking channels remain registered for integrated
+  servers and EMI-enabled servers, no mixins). The
   manifest pins `horizon = "3e35a524c792e74a17615411471887dadf8fbebb"`; CI also checks compilation
   against the public stock Horizon Mod SDK for native and `wasm32-wasip2`.
 
