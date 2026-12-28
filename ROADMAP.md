@@ -1,7 +1,8 @@
 # Roadmap
 
-What EMI for Horizon does today is summarised in the [README](README.md). Every major milestone of
-the EMI 1.21 port has been implemented and verified.
+What EMI for Horizon does today is summarised in the [README](README.md). Every major single-player
+milestone of the EMI port has been implemented and verified live in-game, including side-by-side
+visual verification against Java Minecraft running EMI.
 
 ## Verification & Compatibility
 
@@ -14,24 +15,23 @@ the EMI 1.21 port has been implemented and verified.
       the public Horizon Mod SDK in CI (no host-only clock or filesystem dependencies in mod code).
 - [x] Cheat mode in Creative mode (`v0.5.0`): verified live with `host.give_stack`, giving
       component-rich stacks directly into the player's inventory without chat commands.
-- [x] Packed `.hmod` launcher build (`v0.5.0`): built and tested live in Survival and Creative
-      screens via `horizon-launcher native-build`.
+- [x] Live side-by-side parity & workstation verification (`v0.7.0`): verified live in-game `+`
+      recipe transfer across Player Inventory (2×2), Crafting Table (3×3), Furnace, Stonecutter,
+      Smithing Table, and Brewing Stand; verified live screenshots side-by-side against Java
+      Minecraft `26.2` running EMI.
 
 ## Recipes & Categories
 
-- [x] Full `VanillaPlugin` category suite (`v0.5.0`): Crafting, Smelting, Blasting, Smoking,
-      Campfire Cooking, Stonecutting, Smithing, **Anvil Repairing** (material repair, tool combining,
-      and enchanting via live enchantment registry), **Grinding** (repair and disenchanting with XP
-      ranges), Brewing, expanded **World Interaction** (fluid buckets, cobble/stone/obsidian/basalt
-      generators, water bottles, mud, concrete hardening, axe stripping, copper waxing/unwaxing/
-      scraping, pumpkin shearing, tall flower bonemealing, tilling, pathing), Composting, Fuel,
-      Block Drops, Mob Drops, Chest Loot, Information, and modded recipe types.
+- [x] Full `VanillaPlugin` category suite (`v0.5.0`, brewing completed in `v0.7.0`): Crafting,
+      Smelting, Blasting, Smoking, Campfire Cooking, Stonecutting, Smithing, Anvil Repairing &
+      Enchanting, Grinding, Brewing (all 279 vanilla `26.3` mixes with real `brewing_stand`
+      backdrop and animated fuel/bubbles/arrow), World Interaction, Composting, Fuel, Block Drops,
+      Mob Drops, Chest Loot, Information, and modded recipe types.
 - [x] Special crafting examples (`v0.5.0`): dyeing, banner copying, shield patterns, book copying,
       tipped arrows, fireworks, map zooming & cloning, suspicious stew, decorated pots, armor trims.
-- [x] Default Recipes (`★`), Cost per batch tooltips, and configurable fluid units (`mB`/`L`/`Droplets`)
-      (`v0.5.0`).
-- [x] `+` Fill button on crafting and all workstations (`v0.3.0`: Furnace, Blast Furnace, Smoker,
-      Stonecutter with automatic recipe button selection, Smithing Table, and Brewing Stand).
+- [x] Default Recipes (`default_stack`), Cost per batch tooltips, `copy_id`, `miscraft_prevention`,
+      configurable fluid units (`mB`/`L`/`Droplets`), and live `+` transfer on all vanilla
+      workstations (`v0.7.0`).
 - [x] Full tag discovery across all registered items (`v0.4.0`).
 
 ## Recipe Tree (Bill of Materials)
@@ -39,36 +39,43 @@ the EMI 1.21 port has been implemented and verified.
 - [x] Interactive node-by-node crafting tree with Resolution Picker, tag substitutions, fold/raw
       toggles, and ideal zero-leftover batch snapping (`v0.3.0`).
 - [x] Pan & zoom viewport, `Shift+Left-click` auto-resolve from inventory, `Ctrl+R` random tree,
-      `Ctrl+C` clear tree, and **Craft-from-Tree mode** with live Favorites sidebar progress and
-      container/chest item highlighting (`v0.5.0`).
+      `Ctrl+C` clear tree, exact `Welcome to EMI` empty state, and **Craft-from-Tree mode** with
+      live Favorites sidebar progress and container/chest item highlighting (`v0.5.0`, `v0.7.0`).
 
-## Interface, Sidebars & Configuration
+## Interface, Sidebars, Configuration & Commands
 
 - [x] Unified 4-side `SidebarManager` (`Left`/`Right`/`Top`/`Bottom`), 7 sidebar types (`Index`,
       `Craftables`, `Favorites`, `Lookup History`, `Craft History`, `Empty`, `Chess`), stacked
       subpanels with dashed divider, 3 themes (`Transparent`, `Vanilla`, `Modern`), exclusion-area
-      avoidance, and Favorites drag-and-drop reordering (`v0.5.0`).
+      avoidance, Favorites drag-and-drop reordering, and exact `SidebarButtonWidget` hover tooltips
+      (`v0.5.0`, `v0.7.0`).
 - [x] Exact Creative-tab item ordering (`built_creative_tabs()` / `creative_tabs()` /
-      `creative_search_items()`) and component-preserving Creative catalog indexing (`v0.5.0`).
-- [x] Full in-game **EMI Configuration Screen** and **Presets Screen** (full-screen menu layout,
-      animated 3-color `EmiNameWidget`, left-edge `config.png` jump icons, collapsible groups and
-      subgroups, vanilla controls, live search, 6 one-click presets, 15 rebindable keybinds with
-      modifiers, `emi-client.toml` persistence) (`v0.6.0`).
-- [x] Pixel-accurate EMI GUI rendering using upstream MIT EMI texture sheets (`background.png`,
-      `buttons.png`, `widgets.png`, `config.png`, `dash.png`, `grid.png`, `pieces.png`), standalone
-      vertically centered Recipe Screen over blurred live world (no inventory behind), and full-screen
-      interactive `BoMScreen` (`v0.6.0`).
-- [x] Full EMI search syntax (`@mod`, `#tag`, `$tooltip`, `/regex/`, `"quotes"`, `-negation`,
-      `|`, `&`, `*`), 36-entry search history, and double-click inventory search highlight (`v0.5.0`).
-- [x] Index Edit mode (`Ctrl+Click` / `Ctrl+Shift+Click` to hide stacks or IDs, persisted to
-      `hidden.txt`) and `Ctrl+O` global visibility toggle (`v0.5.0`).
+      `creative_search_items()`) and real vanilla item tooltips via `ItemResource::of(&stack)`
+      (`v0.5.0`, `v0.7.0`).
+- [x] 1:1 **EMI Configuration Screen**, **`ConfigEnumScreen`**, and **Presets Screen**: per-letter
+      morphing 3-color `EmiNameWidget`, 6px mouse-draggable scrollbar, `IntEdit` / `IntGroupWidget`
+      / `ScreenAlignWidget` / `SidebarPagesWidget` / `SidebarSubpanelsWidget`, 11 left-edge jump
+      icons, ~80 settings, 26 rebindable keybinds, UI click sounds (`minecraft:ui.button.click`),
+      `DisabledToast` on `Ctrl+O`, and `/emi` client commands (`v0.7.0`).
+- [x] Pixel-accurate EMI GUI rendering using upstream MIT EMI texture sheets (`background.png`
+      including `RecipeBackground` inner recipe frames, `buttons.png`, `widgets.png`, `config.png`,
+      `dash.png`, `grid.png`, `pieces.png`), standalone centered Recipe Screen over blurred live
+      world, and full-screen interactive `BoMScreen` (`v0.6.0`, `v0.7.0`).
 - [x] 12 languages (`en_us`, `ru_ru`, `de_de`, `fr_fr`, `es_es`, `pt_br`, `zh_cn`, `ja_jp`,
-      `ko_kr`, `uk_ua`, `pl_pl`, `it_it`) with 248 keys each and automated 100% key parity tests
-      (`v0.6.0`).
+      `ko_kr`, `uk_ua`, `pl_pl`, `it_it`) with automated 100% key parity tests (`v0.6.0`).
+
+## Remaining Future Work (Platform / Multiplayer)
+
+- [ ] Server-side EMI networking protocol (multiplayer fill packets, create-item packets,
+      multiplayer Chess).
+- [ ] Datapack EMI JSON plugins (`emi/aliases`, `emi/index/stacks`, `emi/recipe/defaults`,
+      `emi/tag/exclusions`, `emi/category/properties`).
+- [ ] Animated fluid block textures in fluid slots and `MicroTextRenderer` when Horizon exposes
+      fluid sprite/micro-font hooks.
 
 ## Releases & CI
 
 - [x] Public repository (`fosoaq/emi-horizon`) with `.hmod` releases on GitHub Releases.
-- [x] Automated CI running `rustfmt`, the 34-test `emi-core` parity & 12-language suite, version
+- [x] Automated CI running `rustfmt`, the 36-test `emi-core` parity & 12-language suite, version
       consistency check, native & `wasm32-wasip2` compilation against the public stock Horizon Mod
-      SDK, and `.hmod` packaging (`v0.5.0`).
+      SDK, and `.hmod` packaging (`v0.7.0`).

@@ -125,13 +125,22 @@ pub fn extract_components_key(host: &dyn ClientHost, stack: &ItemStack) -> Strin
         return String::new();
     }
     // Keep legacy potion format `[minecraft:potion_contents={potion:"..."}]` when it's a single potion component,
-    // so existing favorites and brewing recipe lookups match identically!
+    // so existing favorites, creative stacks, and brewing recipe lookups match identically!
     if obj.contains("\"minecraft:potion_contents\"") && !obj.contains("stored_enchantments") {
-        if let Some(p) = obj.split("\"potion\":\"").nth(1).and_then(|s| s.split('"').next()) {
-            let trimmed = obj.trim_start_matches('{').trim_end_matches('}');
-            if trimmed.matches("\":").count() <= 2 {
-                return components_of(&[("minecraft:potion_contents".into(), format!("{{potion:\"{p}\"}}"))]);
-            }
+        let compact: String = obj.chars().filter(|c| !c.is_whitespace()).collect();
+        let potion_id = compact
+            .strip_prefix("{\"minecraft:potion_contents\":{\"potion\":\"")
+            .and_then(|s| s.strip_suffix("\"}}"))
+            .filter(|s| !s.contains('"'))
+            .or_else(|| {
+                compact
+                    .strip_prefix("{\"minecraft:potion_contents\":\"")
+                    .and_then(|s| s.strip_suffix("\"}"))
+                    .filter(|s| !s.contains('"'))
+            });
+        if let Some(p) = potion_id {
+            let full = canonical_id(p);
+            return components_of(&[("minecraft:potion_contents".into(), format!("{{potion:\"{full}\"}}"))]);
         }
     }
     format!("json:{obj}")
@@ -560,7 +569,7 @@ fn brewing_entry(host: &dyn ClientHost, recipe: &Recipe) -> Option<RecipeEntry> 
         id: recipe.id.clone(),
         category: RecipeCategory::Brewing,
         kind: RecipeKind::Brewing { bottle: bottles, reagent: reagents, output: made },
-        transferable: false,
+        transferable: true,
         supports_tree: true,
     })
 }
@@ -1392,6 +1401,138 @@ fn add_anvil_and_grinding_recipes(
             }
         }
     }
+
+    if !entries.iter().any(|e| matches!(e.category, RecipeCategory::Brewing)) {
+        add_vanilla_brewing_recipes(id_to_key, entries);
+    }
+}
+
+/// Complete vanilla 26.3 potion & container brewing table (279 recipes), used when
+/// `host.recipes_of_type("minecraft:brewing")` yields no datapack brewing recipes.
+fn add_vanilla_brewing_recipes(id_to_key: &HashMap<String, ItemKey>, entries: &mut Vec<RecipeEntry>) {
+    const CONTAINERS: [&str; 3] = ["minecraft:potion", "minecraft:splash_potion", "minecraft:lingering_potion"];
+    const POTION_MIXES: &[(&str, &str, &str)] = &[
+        ("minecraft:water", "minecraft:nether_wart", "minecraft:awkward"),
+        ("minecraft:water", "minecraft:glowstone_dust", "minecraft:thick"),
+        ("minecraft:water", "minecraft:fermented_spider_eye", "minecraft:weakness"),
+        ("minecraft:water", "minecraft:redstone", "minecraft:mundane"),
+        ("minecraft:water", "minecraft:sugar", "minecraft:mundane"),
+        ("minecraft:water", "minecraft:rabbit_foot", "minecraft:mundane"),
+        ("minecraft:water", "minecraft:blaze_powder", "minecraft:mundane"),
+        ("minecraft:water", "minecraft:ghast_tear", "minecraft:mundane"),
+        ("minecraft:water", "minecraft:glistering_melon_slice", "minecraft:mundane"),
+        ("minecraft:water", "minecraft:magma_cream", "minecraft:mundane"),
+        ("minecraft:water", "minecraft:spider_eye", "minecraft:mundane"),
+        ("minecraft:water", "minecraft:breeze_rod", "minecraft:mundane"),
+        ("minecraft:water", "minecraft:cobweb", "minecraft:mundane"),
+        ("minecraft:water", "minecraft:slime_block", "minecraft:mundane"),
+        ("minecraft:water", "minecraft:stone", "minecraft:mundane"),
+        ("minecraft:awkward", "minecraft:blaze_powder", "minecraft:strength"),
+        ("minecraft:awkward", "minecraft:breeze_rod", "minecraft:wind_charged"),
+        ("minecraft:awkward", "minecraft:cobweb", "minecraft:weaving"),
+        ("minecraft:awkward", "minecraft:ghast_tear", "minecraft:regeneration"),
+        ("minecraft:awkward", "minecraft:glistering_melon_slice", "minecraft:healing"),
+        ("minecraft:awkward", "minecraft:golden_carrot", "minecraft:night_vision"),
+        ("minecraft:awkward", "minecraft:magma_cream", "minecraft:fire_resistance"),
+        ("minecraft:awkward", "minecraft:phantom_membrane", "minecraft:slow_falling"),
+        ("minecraft:awkward", "minecraft:pufferfish", "minecraft:water_breathing"),
+        ("minecraft:awkward", "minecraft:rabbit_foot", "minecraft:leaping"),
+        ("minecraft:awkward", "minecraft:slime_block", "minecraft:oozing"),
+        ("minecraft:awkward", "minecraft:spider_eye", "minecraft:poison"),
+        ("minecraft:awkward", "minecraft:stone", "minecraft:infested"),
+        ("minecraft:awkward", "minecraft:sugar", "minecraft:swiftness"),
+        ("minecraft:awkward", "minecraft:turtle_helmet", "minecraft:turtle_master"),
+        ("minecraft:fire_resistance", "minecraft:redstone", "minecraft:long_fire_resistance"),
+        ("minecraft:harming", "minecraft:glowstone_dust", "minecraft:strong_harming"),
+        ("minecraft:healing", "minecraft:fermented_spider_eye", "minecraft:harming"),
+        ("minecraft:healing", "minecraft:glowstone_dust", "minecraft:strong_healing"),
+        ("minecraft:invisibility", "minecraft:redstone", "minecraft:long_invisibility"),
+        ("minecraft:leaping", "minecraft:fermented_spider_eye", "minecraft:slowness"),
+        ("minecraft:leaping", "minecraft:glowstone_dust", "minecraft:strong_leaping"),
+        ("minecraft:leaping", "minecraft:redstone", "minecraft:long_leaping"),
+        ("minecraft:long_leaping", "minecraft:fermented_spider_eye", "minecraft:long_slowness"),
+        ("minecraft:long_night_vision", "minecraft:fermented_spider_eye", "minecraft:long_invisibility"),
+        ("minecraft:long_poison", "minecraft:fermented_spider_eye", "minecraft:harming"),
+        ("minecraft:long_swiftness", "minecraft:fermented_spider_eye", "minecraft:long_slowness"),
+        ("minecraft:night_vision", "minecraft:fermented_spider_eye", "minecraft:invisibility"),
+        ("minecraft:night_vision", "minecraft:redstone", "minecraft:long_night_vision"),
+        ("minecraft:poison", "minecraft:fermented_spider_eye", "minecraft:harming"),
+        ("minecraft:poison", "minecraft:glowstone_dust", "minecraft:strong_poison"),
+        ("minecraft:poison", "minecraft:redstone", "minecraft:long_poison"),
+        ("minecraft:regeneration", "minecraft:glowstone_dust", "minecraft:strong_regeneration"),
+        ("minecraft:regeneration", "minecraft:redstone", "minecraft:long_regeneration"),
+        ("minecraft:slow_falling", "minecraft:redstone", "minecraft:long_slow_falling"),
+        ("minecraft:slowness", "minecraft:glowstone_dust", "minecraft:strong_slowness"),
+        ("minecraft:slowness", "minecraft:redstone", "minecraft:long_slowness"),
+        ("minecraft:strength", "minecraft:glowstone_dust", "minecraft:strong_strength"),
+        ("minecraft:strength", "minecraft:redstone", "minecraft:long_strength"),
+        ("minecraft:strong_healing", "minecraft:fermented_spider_eye", "minecraft:strong_harming"),
+        ("minecraft:strong_poison", "minecraft:fermented_spider_eye", "minecraft:strong_harming"),
+        ("minecraft:swiftness", "minecraft:fermented_spider_eye", "minecraft:slowness"),
+        ("minecraft:swiftness", "minecraft:glowstone_dust", "minecraft:strong_swiftness"),
+        ("minecraft:swiftness", "minecraft:redstone", "minecraft:long_swiftness"),
+        ("minecraft:turtle_master", "minecraft:glowstone_dust", "minecraft:strong_turtle_master"),
+        ("minecraft:turtle_master", "minecraft:redstone", "minecraft:long_turtle_master"),
+        ("minecraft:water_breathing", "minecraft:redstone", "minecraft:long_water_breathing"),
+        ("minecraft:weakness", "minecraft:redstone", "minecraft:long_weakness"),
+    ];
+    let mut all_potions: Vec<&str> = Vec::new();
+    for &(inp, _, out) in POTION_MIXES {
+        if !all_potions.contains(&inp) {
+            all_potions.push(inp);
+        }
+        if !all_potions.contains(&out) {
+            all_potions.push(out);
+        }
+    }
+    for container in CONTAINERS {
+        if !id_to_key.contains_key(container) {
+            continue;
+        }
+        let cname = container.trim_start_matches("minecraft:");
+        for &(inp, reagent, out) in POTION_MIXES {
+            if !id_to_key.contains_key(reagent) {
+                continue;
+            }
+            let in_short = inp.trim_start_matches("minecraft:");
+            let r_short = reagent.trim_start_matches("minecraft:");
+            entries.push(RecipeEntry {
+                id: format!("minecraft:brewing/{cname}_{in_short}_{r_short}"),
+                category: RecipeCategory::Brewing,
+                kind: RecipeKind::Brewing {
+                    bottle: vec![potion_entry(container, inp)],
+                    reagent: vec![ItemEntry::plain(reagent)],
+                    output: potion_entry(container, out),
+                },
+                transferable: true,
+                supports_tree: true,
+            });
+        }
+    }
+    for (from_c, reagent, to_c) in [
+        ("minecraft:potion", "minecraft:gunpowder", "minecraft:splash_potion"),
+        ("minecraft:splash_potion", "minecraft:dragon_breath", "minecraft:lingering_potion"),
+    ] {
+        if !id_to_key.contains_key(from_c) || !id_to_key.contains_key(to_c) || !id_to_key.contains_key(reagent) {
+            continue;
+        }
+        let cname = to_c.trim_start_matches("minecraft:");
+        let r_short = reagent.trim_start_matches("minecraft:");
+        for &pot in &all_potions {
+            let p_short = pot.trim_start_matches("minecraft:");
+            entries.push(RecipeEntry {
+                id: format!("minecraft:brewing/{cname}_{p_short}_{r_short}"),
+                category: RecipeCategory::Brewing,
+                kind: RecipeKind::Brewing {
+                    bottle: vec![potion_entry(from_c, pot)],
+                    reagent: vec![ItemEntry::plain(reagent)],
+                    output: potion_entry(to_c, pot),
+                },
+                transferable: true,
+                supports_tree: true,
+            });
+        }
+    }
 }
 
 /// Build the full `RecipeIndex` once per world load from Horizon's recipes, complete item tags,
@@ -1569,7 +1710,9 @@ pub fn resolve_item_stack_uncached(
     ItemStack::new(key, entry.count.clamp(1, 99)).or_else(|| Some(ItemStack::of(key)))
 }
 
-/// Execute a non-crafting station `+` recipe transfer via `MenuRef::click` and `MenuRef::click_button`.
+/// Execute a crafting grid or workstation `+` recipe transfer via `MenuRef::click` and `MenuRef::click_button`.
+/// When `take_output` is true (e.g. `craft_one_to_inventory` / `craft_all_to_inventory`), also
+/// quick-moves the station's output slot into the player's inventory.
 pub fn execute_station_transfer(
     host: &mut dyn ClientHost,
     ids: &HashMap<ItemKey, String>,
@@ -1577,6 +1720,7 @@ pub fn execute_station_transfer(
     station: StationMenu,
     recipe: &RecipeEntry,
     max: bool,
+    take_output: bool,
 ) -> bool {
     let Some(menu) = host.screen_menu() else {
         return false;
@@ -1607,9 +1751,16 @@ pub fn execute_station_transfer(
         None
     };
 
-    let Ok(steps) = plan_station_transfer(station, recipe, &snapshots, cursor_empty, max, stonecutter_button) else {
+    let Ok(mut steps) = plan_station_transfer(station, recipe, &snapshots, cursor_empty, max, stonecutter_button)
+    else {
         return false;
     };
+
+    if take_output {
+        if let Some(out_slot) = station.output_slot() {
+            steps.push(TransferStep::QuickMove(out_slot));
+        }
+    }
 
     let mut click_batch: Vec<MenuClick> = Vec::new();
     let mut any_sent = false;

@@ -11,7 +11,8 @@
 //! - Bottom-left 20x20 `EMI` Config and Recipe Tree buttons (`buttons.png`)
 
 use crate::config::{
-    EmiConfig, HeaderType, HorizontalAlign, SidebarConfig, SidebarSide, SidebarTheme, SidebarType, VerticalAlign,
+    EmiButtonAnchor, EmiConfig, HeaderType, HorizontalAlign, SidebarConfig, SidebarSide, SidebarTheme, SidebarType,
+    VerticalAlign,
 };
 use crate::layout::{SLOT_SIZE, rect_contains, wrap_index};
 
@@ -253,17 +254,15 @@ pub fn compute_sidebar_manager_layout(
         };
     }
 
-    // Exact `EmiScreenManager.positionEmiButtons`: both `emi` (2, h-22) and `tree` (24, h-22)
-    // are visible whenever EMI is enabled (`ButtonVisibility.AUTO.resolve(!isDisabled()) == true`).
+    // Exact `EmiScreenManager.positionEmiButtons`: both `emi` and `tree` are visible whenever EMI
+    // is enabled (`ButtonVisibility.AUTO.resolve(!isDisabled()) == true`).
     let show_config = cfg.emi_config_button_visibility.visible(true);
     let show_tree = cfg.recipe_tree_button_visibility.visible(true);
-    let btn_y = (screen_h - CORNER_BTN - 2.0).max(2.0).floor();
-    let config_btn = show_config.then_some([2.0, btn_y, CORNER_BTN, CORNER_BTN]);
-    let tree_x = if show_config { 2.0 + CORNER_BTN + 2.0 } else { 2.0 };
-    let tree_btn = show_tree.then_some([tree_x, btn_y, CORNER_BTN, CORNER_BTN]);
-
-    // Reserve bottom strip for corner buttons (`y = screen_h - 22`).
-    let corner_reserved_h = if show_config || show_tree { CORNER_BTN + 4.0 } else { 0.0 };
+    let corner_reserved_h = if (show_config || show_tree) && cfg.emi_buttons_anchor == EmiButtonAnchor::BottomLeft {
+        CORNER_BTN + 4.0
+    } else {
+        0.0
+    };
     let search_centered = cfg.center_search_bar && cfg.search_sidebar != SidebarSide::None;
 
     let mut panels = Vec::new();
@@ -306,30 +305,81 @@ pub fn compute_sidebar_manager_layout(
 
     // Exact `EmiScreenManager.addWidgets` search box placement (`160x18` centered at `height - 21`,
     // or matching the search sidebar width/x).
+    let min_center_x = if cfg.emi_buttons_anchor == EmiButtonAnchor::BottomLeft {
+        if show_config && show_tree {
+            46.0
+        } else if show_config || show_tree {
+            24.0
+        } else {
+            2.0
+        }
+    } else {
+        2.0
+    };
     let search_box = if cfg.search_sidebar == SidebarSide::None {
         None
     } else if search_centered {
         let sw = 160.0_f32.min((screen_w - 100.0).max(80.0));
-        let min_x = if show_tree {
-            tree_x + CORNER_BTN + 2.0
-        } else if show_config {
-            24.0
-        } else {
-            2.0
-        };
-        let sx = ((screen_w - sw) / 2.0).floor().max(min_x);
+        let sx = ((screen_w - sw) / 2.0).floor().max(min_center_x);
         let sy = (screen_h - 21.0).floor();
         Some([sx, sy, sw, SEARCH_H])
     } else if let Some(target) = panels.iter().find(|p| p.side == cfg.search_sidebar) {
         let sw = target.grid_rect[2].max(72.0);
         let sx = target.grid_rect[0].clamp(2.0, (screen_w - sw - 2.0).max(2.0));
-        let sy =
-            if cfg.search_sidebar == SidebarSide::Left { (screen_h - 42.0).floor() } else { (screen_h - 21.0).floor() };
+        let sy = if cfg.search_sidebar == SidebarSide::Left && corner_reserved_h > 0.0 {
+            (screen_h - 42.0).floor()
+        } else {
+            (screen_h - 21.0).floor()
+        };
         Some([sx, sy, sw, SEARCH_H])
     } else {
         let sw = 160.0_f32.min((screen_w - 100.0).max(80.0));
         Some([((screen_w - sw) / 2.0).floor(), (screen_h - 21.0).floor(), sw, SEARCH_H])
     };
+
+    // Exact `EmiScreenManager.positionEmiButtons` (`EmiScreenManager.java:960-995`).
+    let total_w = (if show_config { CORNER_BTN } else { 0.0 })
+        + (if show_tree { CORNER_BTN } else { 0.0 })
+        + (if show_config && show_tree { 2.0 } else { 0.0 });
+    let (mut bx, mut by) = match cfg.emi_buttons_anchor {
+        EmiButtonAnchor::SearchLeft => {
+            if let Some(sb) = search_box {
+                (sb[0] - total_w - 2.0, sb[1])
+            } else {
+                (2.0, screen_h - CORNER_BTN - 2.0)
+            }
+        }
+        EmiButtonAnchor::SearchRight => {
+            if let Some(sb) = search_box {
+                (sb[0] + sb[2] + 2.0, sb[1])
+            } else {
+                (2.0, screen_h - CORNER_BTN - 2.0)
+            }
+        }
+        EmiButtonAnchor::TopLeft => {
+            let x = panels
+                .iter()
+                .find(|p| p.side == SidebarSide::Left)
+                .map_or(2.0, |p| p.grid_rect[0] + p.grid_rect[2] + 2.0);
+            (x, 2.0)
+        }
+        EmiButtonAnchor::TopRight => {
+            let x = panels
+                .iter()
+                .find(|p| p.side == SidebarSide::Right)
+                .map_or(screen_w - total_w - 2.0, |p| p.grid_rect[0] - total_w - 2.0);
+            (x, 2.0)
+        }
+        EmiButtonAnchor::BottomLeft => (2.0, screen_h - CORNER_BTN - 2.0),
+        EmiButtonAnchor::BottomRight => (screen_w - total_w - 2.0, screen_h - CORNER_BTN - 2.0),
+    };
+    bx += cfg.emi_buttons_offset[0].clamp(-2048, 2048) as f32;
+    by += cfg.emi_buttons_offset[1].clamp(-2048, 2048) as f32;
+    bx = bx.clamp(0.0, (screen_w - total_w.max(CORNER_BTN)).max(0.0)).floor();
+    by = by.clamp(0.0, (screen_h - CORNER_BTN).max(0.0)).floor();
+    let config_btn = show_config.then_some([bx, by, CORNER_BTN, CORNER_BTN]);
+    let tree_x = bx + if show_config { CORNER_BTN + 2.0 } else { 0.0 };
+    let tree_btn = show_tree.then_some([tree_x, by, CORNER_BTN, CORNER_BTN]);
 
     SidebarManagerLayout { panels, search_box, config_btn, tree_btn, right_panel_left }
 }
