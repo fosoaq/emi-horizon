@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 env:
-  HORIZON_PUBLIC_SDK_TAG: sdk-32847fd831fbc510add5a2596e3350a8df2d0790
+  HORIZON_PUBLIC_SDK_TAG: sdk-0632bb989214233e82dcd837950a521c15d97d02
 
 jobs:
   test:
